@@ -40,6 +40,7 @@
 - Wrote a Linkedin post about the priority inversion in the Week 30.
 
 **Evening:**
+- Started compliting the JOURNAL logs: done for 17.11, halfway through 18.11.
 
 **Problems encountered:**
 - (None today) etc
@@ -199,8 +200,24 @@
 **Evening:**
 - Started deriving the Stage 0 of the practical project: design.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 0: log queue item design:**
+*Problems encountered:*
+My first idea was one character per logQueue item, {char, uint32_t seq, uint32_t tick}.
+
+*Root cause:* 
+Three things are wrong with that.
+- Torn lines: three producers (SensorTask, CanTxTask, StatusTask) send to the same queue. The scheduler can switch tasks between two character sends, so the logger receives "TECAN TX OKMP=23". A queue guarantees that one item arrives whole, not that a 40-item line does.
+- Cost: 40 kernel calls per line instead of 1, each with a critical section and a possible context switch.
+- Overhead: 1 + 3 padding + 4 + 4 = 12 bytes to carry 1 useful byte.
+
+*Fix:*
+Rule: one queue item = one complete message. I chose the log event design. The item is a small struct; only LoggerTask turns it into text, so formal strings stay in flash and never travel through the queue, and only the logger needs snprintf stack.
+
+*Design decision:*
+- No source-task field. The event ID already identifies the sender, so the field would be redundant bytes in every item.
+- The event ID is a uint8_t field, assigned from an enum with an explicit cast. An enum-typed field is normally int-sized (4 bytes); a uint8_t gives a known size.
+- 4 * uint32_t args, because the biggest event (the button status) needs 4. Every item pays for the largest event. I chose the simplest option over splitting or packing, because the project is about queues, not item granularity.
+- {arg0..arg3, tick, uint8_t event_id} = 21 bytes + 3 bytes of tail padding = 24 bytes.
 
 **Root cause at the register level:**
 -
@@ -214,8 +231,19 @@
 **Evening:**
 - Learned and wrote down theory about mutexes and semaphores.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Theory check: semaphores, mutexes, priority inversion:**
+*Problems encountered:*
+My first mental model had four errors.
+- I thought a semaphore "remembers" an event because the giver can't be preempted.
+- I believed the fix for Priority inversion is "Priority Inversion Protocol".
+- I assumed L drops back to its own priority when the task finishes.
+- I assumed H waits for L's whole running time. I also didn't see why it's bad that M preempts L.
+
+*Root cause:*
+The token stays in the bowl until someone takes it. Preempting the giver only delays the give; nothing in between can erase a token that's already there. Inversion is the problem; inheritance is the fix. L drops back at the give, not at task end. H waits only for the rest of L's critical section (take -> give), which is short and known.
+
+*Lesson learned:*
+In a real-time system, "correct" means meeting deadlines. Priority scheduling promises that a task can only be delayed by more urgent tasks, and that promise is what makes H's worst case computable: `R = C + higher-priority interference + blocking`. Waiting for L's 50 µs critical section is a cost you can measure. Waiting for an unrelated 20 ms M task is a cost you can't predict, and H misses a 5 ms deadine by 15 ms. The scheduler isn't wrog; it doesn't know H is waiting on L, and inheritance gives it that information. It's intermittent (all three tasks must line up), which is how it got past testing on Mars Pathfinder. A mutex additionally has an owner, only the owner may give it back, and its protection is only a convention: a task that touches the data without taking the lock walks through the wall.
 
 **Root cause at the register level:**
 -
