@@ -35,6 +35,9 @@
 - Made the slow USART logger experiment. The Stage 5 is done.
 - Finished the Stage 6, the priority inversion experiment. The Week 30 is done.
 
+**Afternoon:**
+- Wrote a Breadboard Circuit README section.
+
 **Evening:**
 
 **Problems encountered:**
