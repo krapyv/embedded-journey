@@ -650,11 +650,13 @@ int main(void)
     configASSERT(xHHandle);
 
 #if (PI_LOCK_TYPE == BINARY_LOCK)
-    xPriorityInversionSemaphore = xSemaphoreCreateBinaryStatic(&xPriorityInversionSemaphoreBuffer);
+    xPriorityInversionSemaphore =
+        xSemaphoreCreateBinaryStatic(&xPriorityInversionSemaphoreBuffer);
     configASSERT(xPriorityInversionSemaphore);
-    xSemaphoreGive(xPriorityInversionSemaphore); // lock available
+    xSemaphoreGive(xPriorityInversionSemaphore);
 #elif (PI_LOCK_TYPE == MUTEX_LOCK)
-    xPriorityInversionSemaphore = xSemaphoreCreateMutexStatic(&xPriorityInversionSemaphoreBuffer);
+    xPriorityInversionSemaphore =
+        xSemaphoreCreateMutexStatic(&xPriorityInversionSemaphoreBuffer);
     configASSERT(xPriorityInversionSemaphore);
 #endif
 

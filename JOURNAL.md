@@ -37,6 +37,7 @@
 
 **Afternoon:**
 - Wrote a Breadboard Circuit README section.
+- Wrote a Linkedin post about the priority inversion in the Week 30.
 
 **Evening:**
 
