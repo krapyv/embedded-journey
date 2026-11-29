@@ -35,6 +35,9 @@
 - Completed the JOURNAL logs for 18.11, 19.11, 20.11, 21.11 and 22.11.
 - Completed the JOURNAL logs for 23.11 and 24.11.
 
+**Afternoon:**
+- Completed the JOURNAL logs for 25.11, 26.11, 27.11 and 28.11.
+
 **Evening:**
 
 **Problems encountered:**
@@ -56,11 +59,49 @@
 **Evening:**
 - Started compliting the JOURNAL logs: done for 17.11, halfway through 18.11.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 5: fault injection, slow CanTxTask:**
+*Prediction vs result:*
+* Prediction: +2 s after each frame. The mailbox keeps only the newest reading, so seq steps by 4, TX ok comes every 2 s, SensorTask keeps 500 ms, there is no drop counters, and no TX errors.
+* Result: seq 0, 4, 8, ..., 76, TX ok every 2 s, all status counters 0.
 
-**Root cause at the register level:**
--
+**FreeRTOS Sensor Node - Stage 5: fault injection, slow LoggerTask:**
+*Calculations:* The "bathtub". In: CanTxTask 2 events/s + 5 presses/s = 7/s. Out: 1/0.3s = approx. 3.3 lines/s (the +300 ms dominates; UART time is ~4-11 ms per line). Net +3.7/s, so the 6 slots fill in ~1.6s. Break-even is ~1.3 presses/s. Without presses: 2 in, 3.3 out, so the queue doesn't fill.
+
+*Prediction vs result:*
+*Prediction:* CanTxTask's drop counter rises. StatusTask's own lines vanish without a trace (NULL counter). `logQ wait` is captured at the press, not when printed. CAN timing unchanged.
+*Result:* 
+* `logQ wait` climbed 0 -> 2 -> 3 -> 5 and stayed at 5.
+* The missing TX ok lines on minicom (seq 19-23, 25-26, 28-35, 37) = 16, and the final status line showed CanTxTask drops = 16. 16=16.
+* The decoder showed seq 3 -> 73 continuous, dt ~510 ms, 0 gaps.
+
+**FreeRTOS Sensor Node - Stage 6: priority inversion experiment:**
+*Problems encountered:*
+1. The test task functions ran once and returned.
+2. All three tasks started Ready at the same time.
+3. The `PI_LOCK_TYPE` `#if` wrapped L's and H's take/work/give code, and the initial give in `main()` sat outside the `#if`.
+4. A `%u` format for a `uint32_t`.
+5. `PRIORITY_STATUS_TASK` had drifted to 1.
+
+*Root cause:*
+1. A FreeRTOS task must never return; on CM4 it jumps to the kernel's task-exit error handler.
+2. H (4) runs first, finds the lock free, waits 0, and no inversion ever occurs. The order must be forced : L takes first, H blocks on it, then M wakes.
+3. The take/give API is identical for both lock types, so the task code must be identical for a fair comparison. Only creation differs. In the mutex build, L did nothing, `wait` didn't exist, and `main()` gave a NULL handle.
+
+*Fix:*
+* `for(;;) vTaskDelay(portMAX_DELAY);` at the end of each test task (for `vTaskDelay`, `portMAX_DELAY` is ~49 days, not "forever", hence the loop).
+* Start offsets: L immediately, H blocks 10 ms, M blocks 20 ms.
+* `#if` only in main(): binary = `CreateBinaryStatic` + initial give (it starts empty); mutex = `CreateMutexStatic`, no give (it starts available).
+* `configUSE_MUTEXES 1`.
+* L and H take with `portMAX_DELAY`. L's result is asserted, which catches a missing initial give. H's wait is the measurement.
+* `wait = t_after - t_before` (unsigned subtraction is safe across wrap). Give first, then log.
+* New `EVT_PI_RESULT` (arg0 = wait ms, arg1 = lock type). L and M spin on elapsed ticks (real CPU work; a delay would block and nothing would happen).
+* Compile switch `COMPILATION_MODE` (NORMAL/PRIORITY_INVERSION_TEST); Status restored to 2.
+
+*Prediction vs result:*
+| Lock | Predicted | Measured | Timeline |
+| ---- | --------- | -------- | -------- |
+| binary semaphore | ~210 ms | 210 ms | 0 L takes -> 10 H blocks (no owner, so no inheritance) -> 20 M (3 > 2) preempts L and spins 200 ms -> 220 L resumes, its wall-clock loop is already past 50, it gives -> H: 200 - 10 |
+| mutex | ~40 ms | 40 ms | 0 L takes -> 10 H blocks, L inherits priority 4 -> 20 M stays Ready (3 < 4) -> 50 L gives, drops to 2 -> H: 50 - 10; M runs after H |
 
 # 2026-11-27
 
@@ -73,11 +114,47 @@
 - Made the part of the Stage 5: Slow CanTxTask.
 - Started deriving the Slow LoggerTask part.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 4: StatusTask bugs:**
+*Problems encountered:*
+1. StatusTask did take -> work -> give (with comments about a "shared resource").
+2. `xTaskCreateStatic(vSensorTask, "STATUS_TASK", ...)`.
+3. `sendEntryToQueue` always incremented `canTxTask_drop_counter`, and my first fix was `if (event_id != EVT_BUTTON_STATUS)`.
+4. Then the helper took a counter pointer, and StatusTask passed NULL.
 
-**Root cause at the register level:**
--
+*Root cause:*
+1. That's the mutex pattern applied to a signal. The task gives back its own token, the next take succeeds immediately with no press, StatusTask (2) never blocks, `logQueue` fills in µs, and LoggerTask (1) never runs. minicom shows nothing, not even the CAN lines, although Sensor and CanTx keep working. Same symptom as the missing `spi_init`.
+2. A copy-paste slip: two SensorTasks on the same hbmp and I2C bus, and no StatusTask at all.
+3. StatusTask's drops were reported as CanTxTask's, and the counter had two writers: the exact `x++` race from Stage 0. The `event_id` check made a generic helper depend on its callers.
+4. `(*NULL)++` is invisible until the first time the queue is full, then it writes to 0x0 and HardFaults. That's exactly the overload Stage 5 creates.
+
+*Fix:*
+1. For signalling, the ISR only gives and the task only takes.
+2. `vStatusTask`.
+3-4. `sendEntryToQueue(&entry, &my_counter)` with `if ((res == errQUEUE_FULL) && (counter != NULL))` (short-circuit). SensorTask now uses the same helper, so there's one send policy in one place. StatusTask passes NULL: its own failed sends can't be reported anyway.
+
+*Verification:* One status line per single press, all drop counters 0, `logQ wait` up to 1-2 when clicking fast.
+
+**FreeRTOS Sensor Node - Stage 4: lost-event experiment (binary semaphore saturation):**
+*Prediction vs result:* I predicted 1 status line for a burst StatusTask's delay. The correct answer is 2:
+- Press 1 is taken immediately (bowl 1 -> 0) and StatusTask enters its delay.
+- The first give during the delay succeeeds (bown 0 -> 1); al later gives fail.
+- After the delay: line 1, then the take finds the saved token: line 2.
+
+`xSemaphoreGiveFromISR` on a full binary semaphore doesn't overwrite. It returns `errQUEUE_FULL` and the event is gone.
+
+*Problems encountered:* I wrote `vTaskDelay(20000)`, which is 20 s at 1 kHz, not 2 s, and my first log snippet ended before the second line appear.
+
+*Fix:* Use `pdMS_TO_TICKS(20000)`, never raw ticks. Added `failed_gives_counter` in the ISR (checking the give's return value) to measure losses directly.
+
+*Measurements:*
+* Status lines at seq 43 and seq 80: 40 frames * 500 ms = 20 s apart.
+
+| Count | Value |
+| ----- | ----- |
+| EXTI interrupts (= presses, thanks to the RC filter) | 178 |
+| failed gives | 175 |
+| successful gives | 3 |
+| token taken (2 lines printed + 1 in its delay) | 3 |
 
 # 2026-11-26
 
@@ -89,11 +166,42 @@
 **Evening:**
 - Implemented the PA0 EXTI0 button initialization function.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 3: verification and bus fault test:**
+*Verification:* `decode_frame.py` for 10-11 minutes: "Gaps detected: 0". Clean wrap `seq 255 -> 0` without a false gap (the modulo-256 check works). Values 24.2 °C and 1020.2 hPa.
 
-**Root cause at the register level:**
--
+*Measurements / Root cause (dt = 510 ms, not 500):* STM32 ticks are exactly 500 apart, but the PC measures ~510 ms. The STM32 runs on the HSI (16 MHz RC, no PLL/HSE yet), so its clock is ~2 % slow. DS10314: +-1 % at 25 °C (factory), -4/+4 % over -10...85°C. The CAN bit rate is unaffected (the MCP2515 has its own 8 MHz crystal), and the UART tolerates a few percent. The fix is HSITRIM (to +-1 %) or the 25 MHz HSE crystal on the board, as a later topic.
+
+*Problems encountered (fault test):* Unplugging the CANable's USB crashed the decoder (`OSError: [Errno 100] Network is down`): `can0` disappears on the PC. That's a PC-side artefact, not firmware. The wires are in screw terminals, so I couldn't pull them.
+
+*Fix:* `sudo ip link set can0 down`, so the CANable stop ACKing without any rewiring, then `up type can bitrate 500000`. minicom is the observer.
+
+*Measurements:*
+* TX ok up to seq 60, TX error for 61-80 (20 lines, one per period), TX ok again from 81. The error lines fill the gap exactly.
+* EFLG = 0x15 = 0001 0101 -> EWARN (bit 0), TXWAR (bit 2), TXEP (bit 4), no TXBO. TEC passed 96 and reached 128, and stayed error-passive. This matches the Stage 0 prediction for a lone transmitter.
+
+**FreeRTOS Sensor Node - Stage 4: EXTI0 setup and bounce measurement:**
+*Problems encountered:*
+1. `volatile exti0_counter = 0;` (no type).
+2. I named the semaphore handle `xSemaphoreHandle`.
+3. The init order needed fixing.
+
+*Root cause:*
+1. Implicit int was removed in C99, so it gives a warning (an error on newer GCC).
+2. With `configENABLE_BACKWARD_COMPATIBILITY 1`, FreeRTOS defines `xSemaphoreHandle` as a macro for `SemaphoreHandle_t`. Confirmed: setting it to 1 gives `'SemaphoreHandle_t' redeclared as different kind of symbol`. It only compiled because backward compatibility was 0.
+3. Without clearing RTSR, a leftover rising trigger (bootloader, re-init) would fire on every release. Without clearing PR before ISER, an edge latched during configuration fires the ISR once with no press.
+
+*Fix:*
+* Clocks -> PA0 input, `PUPDR = 00` -> `EXTICR1` port A -> FTSR set, RTSR explicitly cleared -> priority `BUTTON_IRQ_PRIORITY << 4` -> IMR -> clear PR (write-1) -> ISER.
+* The semaphore is created (`xSemaphoreCreateBinaryStatic`) before `button_init()`.
+* Renamed the handle to `xButtonSemaphore`. Backward compatibility stays 0 for new projects.
+
+*Measurements:*
+| Setup | Presses | EXTI0 interrupts |
+| ----- | ------- | ---------------- |
+| no capacitor | 10 | 25 |
+| 10 kOhm + 1 µF (τ = 10.5 ms) | 10 | 10 |
+
+Extra falling edges come from both ends of a press: re-closures during the press bounce and during the release bounce. The RC filter keeps the voltage from recovering above V_IH between bounces.
 
 # 2026-11-25
 
@@ -104,10 +212,64 @@
 - Continued working on CanTxTask and fixing its bugs.
 
 **FreeRTOS Sensor Node - Stage 3: frame layout and CanTxTask design:**
+*Design decision:* One frame instead of Week 21's two (0x100 temperature, 0x101 pressure).
 
+| Byte | Content |
+| ---- | ------- |
+| 0-1 | temperature int16, 0.01 °C, MSB first (explicit narrowing from int32) |
+| 2-5 | pressure uint32, Q24.8 Pa, MSB first |
+| 6 | seq uint8 (alive counter, wraps 255 -> 0) |
+| 7 | reserved = 0 (room for a CRC-8) |
 
-**Root cause at the register level:**
--
+ID 0x100, DLC 8
+
+Why one frame: one TX buffer means one TXREQ check, and temperature and pressure travel as one consistent snapshot. The receiver detects a gap with `(new - old) mod 256 != 1`.
+
+Other decisions:
+* `EVT_CAN_TX_OK` meaning: with check-before-load, success is only known at the next reading. TXREQ clear and not aborted by me means frame N - 1 was sent, so it's logged ~500 ms after the fact. CanTxTask keeps the previous reading and a `frame_pending` flag as locals.
+* Logging: SensorTask logs only failures; CanTxTask's TX_OK line carries seq, temperature and pressure. `EVT_SENSOR_READ_OK` was deleted.
+* seq comes from SensorTask, carried in the reading. A counter assigned downstream of the loss point would hide the loss (42, 43 instead of 42, 44).
+* Wake-up order: `xQueueOverwrite` makes CanTxTask (3) Ready, but SensorTask (4) keeps the CPU until it blocks a few µs later. Then CanTxTask runs before the logger (1).
+* `SensorReading_t` != the wire format: native little-endian, 16 bytes, includes the tick. The frame is packed byte by byte with shifts. Never `memcpy` a struct onto the wire.
+* Two failure signatures: a seq gap = a frame lost in transport; a failed reading = no frame at all, which the receiver's timeout monitor catches.
+* New events: `EVT_CAN_CONFIG_FAIL` (the controller never came up; EFLG is meaningless and the MCP2515 isn't touched) and `EVT_CAN_TX_DEAD`.
+
+**FreeRTOS Sensor Node - Stage 3: CanTxTask bugs:**
+*Problems encountered:*
+1. Temperature packed from bits 31-24 and 23-16 (I misread "MSB first").
+2. The abort wait used `xTaskDelayUntil(&xLastAbortWake, 2)`, with the wake time captured once before the loop.
+3. The config-fail event logged `prev_reading.seq`.
+4. In the abort retry loop, the second check (TXREQ clear because the abort finished) overwrote the entry with TX_OK.
+5. `abort_requested` was declared before the main loop and never reset.
+6. A shared `retry` plus one shared send left the success path unsent (the `break` skipped it) and logged one failure up to 4 times.
+7. The dead path sent stale entries or nothing.
+
+*Root cause:*
+1. For 24.54 °C, `temp = 0x00000996`; bits 31-16 = `0x0000`, so the bus always carried 0. "MSB first" is the byte order on the wire, not which bytes to take: narrow to the low 16 bits (0x0996), then send `0x09`, `0x96`.
+2. Minutes later, `last + 2` is long past, so it returned immediately (the catch-up behavior) and didn't wait.
+3. `prev_reading` is never assigned on the config-fail path: uninitialised stack.
+4. "TXREQ clear" means sent only on the first check; after an abort it means "abort finished".
+5. Once set, every later success was logged as the old TX_ERROR.
+6. One variable shared by many paths, where each path had to remember to set it and send it.
+
+*Fix:*
+2. A one-of wait uses `vTaskDelay`, not `DelayUntil`.
+3. Log `current_reading.seq`.
+4-5. Track `abort_requested` per attempt, reset on every exit.
+6. Every outcome builds and sends its own event at the point where it's decided: TX_OK before the `break`; TX_ERROR only on the first abort; TX_DEAD for each reading after 4 failed checks (e.g. dead SPI where MISO floats high and reads `0xFF`). The loop is bounded.
+
+* Also: explicit (`uint8_t`) for seq, the logger casts `arg1` back to `int32_t`, and the `xQueueReceive` result is checked.
+
+*Tooling:* Wrote `decode_frame.py` (python-can, `struct.unpack(">hIBB")`): prints seq, °C, hPa and dt; flags gaps mod 256; prints the gap total on Ctrl + C. Later added `excepr can.CanOperationError.`
+
+**FreeRTOS Sensor Node - Stage 3: system completely silent (missing spi_init):**
+*Problems encountered:*
+Flashed it: no CAN frames and nothing at all on minicom, although the logger had worked in Stage 2.
+
+*Root cause (register level):*
+`spi_init (SPI_BR_8)` was never called in this project. SPI1 was not clocked or enabled, so its SR read 0, and TXE/RXNE never set. `spi_transfer` waits on those flags with no timeout, so CanTxTask (priority 3) spun forever inside `mcp2515_reset()`. A non-blocking priority-3 task starves LoggerTask (1). SensorTask (4) kept running, but successful readings now go only to the mailbox, so it was silent too.
+
+*Fix:* `spi_init(SPI_BR_8);` in `main()` after `I2C_Init()`. TODO: a timeout in `spi_transfer`.
 
 # 2026-11-24
 
