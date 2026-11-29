@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-11-29
+
+**Morning:**
+- Completed the JOURNAL logs for 18.11, 19.11, 20.11, 21.11 and 22.11.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-11-28
 
 **Morning:**
@@ -139,11 +152,109 @@
 **Evening:**
 - Wrote a linkedin post about the vTaskDelay that guaranteed n-1 tick.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Migrating three driver repos from SysTick to OSAL (git submodules):**
+*Problems encountered:*
+1. After `git submodule update --remote i2c`: `warning: unable to rmdir 'systick': Directory not empty`, and a leftover `systick/` folder.
+2. Running `git submodule update --init --recursive` at the top level  put I2C back on the old commit and re-cloned SysTick.
+3. Confusion between "copy" and "clone", and about detached HEAD.
+4. I couldn't bump `day-12-can-sensor-node` in embedded-journey because its new commit wasn't pushed yet.
 
-**Root cause at the register level:**
--
+*Root cause:*
+- Git only deletes files tracked by this repo. A nested submodule's files belong to the SysTick repo, so they're left behind.
+- A parent records one specific commit per submodule. `--init --recursive` restores the recorded commit, which was still the old one, because the bump wasn't committed yet.
+- A submodule folder is a full clone with its own history. A parent checks out a commit, not a branch, so the submodule is in detached HEAD, and commits made there aren't on my branch.
+- A parent can only point at a commit that exists on GitHub.
+
+*Fix:*
+- Order: move forward with `--remote`, clean up (`rm -rf <sub>/systick` and `"$(gif rev-parse --git-dir)/modules/.../systick"`), run the recursive init inside the moved submodule, then commit the pointer.
+- Work bottom-up: OSAL -> I2C -> BMP280/MCP2515 -> application -> embedded-journey.
+- Rule: edit drivers only in the standalone clones; submodule folders only consume.
+- In the parent's `git status:`: `(new commits)` = bump the pointer; `(modified content)` = something was edited in the wrong place, or nested submodules are out of date; `(untracked content)` = leftovers.
+
+*Verification:*
+- `make clean && make` of the bare-metal `stm32-can-sensor-node` with `time_baremetal.c` + `-Isystick` built. The newlib `_clone/_read/_write is not implemented` warnings are from `nosys.specs` and existed before.
+- Later, on hardware, `decode_bmp280.py` showed 24.30 degrees C and 1017.50 hPa on IDs 0x100/0x101. Wiring + refactor proven, pushed, day-12 bumped.
+- `git submodule status --recursive | grep -i systick` shows only the applications' own SysTick submodules.
+
+**FreeRTOS Sensor Node - Stage 1: SensorTask + LoggerTask with dummy data:**
+*Problems encountered:*
+1. The dummy reading was sent as `EVT_CAN_TX_OK`.
+2. The period was passed via `pvParameters` as a pointer, first to a main() local, then I tried to pass & of a `#define`.
+3. `drop_counter` was local in the task.
+4. The logger used `xQueueReceive(..., 0)`.
+5. The struct's event-ID field was typed as the enum and was named `SensorTask_Frame_t`, with press declared twice.
+
+*Root cause:*
+2. When vTaskSTartScheduler() starts the first task, the CM4 port resets MSP to the vector-table value, so `main()'s` stack belongs to the ISRs from then on. `*period_ms` would contain whatever the last interrupt left there. A macro has no address. 
+3. StatusTask must read the counter later. A local on SensorTask's stack is invisible to other tasks.
+4. Timeout 0 on an empty queue returns at once, so the logger busy-loops and starves idle (no cleanup, no tickless sleep later).
+5. The log even is shared by every producer, so its args must be generic (arg0..arg3), and the type should be named `LogEvent_t`/`LogEvent_ID_e`.
+
+*Fix:*
+1. `EVT_SENSOR_READ_OK`.
+2. No `pvParameters`: `pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS)` directly. `pvParameters` is for one function instantiated with different settings.
+3. The sequence counter stays local, declared before the loop (it lives for the task's lifetime and is private by scope). The drop counter is a file-scope static plus a getter.
+4. `portMAX_DELAY`, with `INCLUDE_vTaskSuspend 1` so it really means forever. That isn't against "prefer finite timeouts", which is about locks; a consumer waiting for work is the normal state.
+5. Generic args and the 24-byte struct from Stage 0. Temperature is int32_t stored in a uint32_t arg and cast back in the logger.
+
+*Verification:* minicom showed `seq = 0..21` with `tick = 0, 500, 1000 ... 10500`, no gaps, exactly 500 apart. GDB: `sizeof(LogEvent_t) = 24`, `sizeof(raw_tx_storage) = 512`.
+
+**FreeRTOS Sensor Node - Stage 1: LoggerTask, UART buffer and compiler warnings:**
+*Problems encountered:*
+1. The UART driver's TX ring buffer falls back to 32 bytes if `UART_TX_BUFFER_SIZE` isn't defined. I planned 128.
+2. len from snprintf was passed straight to `usart2_tx_write`.
+3. I added `default:` to the switch over a `uint8_t`.
+4. After restructuring, for empty `case`s reach the common tail with an uninitialised len.
+5. A format string `0x%021X` (digit one, not lowercase L).
+6. `EVT_QUEUE_FULL` in the enum.
+7. The status line format still had a "sensor dropped" field.
+
+*Root cause:*
+1. Two buffers in series behave like a smaller one. The logger pushes a 6-event burst (~270 bytes) in < 1ms, but the UART drains only ~11.5 bytes/ms, so a 128-byte buffer drops half the burst. The drops then show up in `tx_drop_counter`, which doesn't say who lost a line, an the 6-slot `logQueue` becomes decoration.
+2. `snprintf` returns the length it would have written (or a negative value on error), so a 150-character line would make the write read past `buffer`.
+3. Switching on a `uint8_t` gives `-Wswitch` nothing to check, and a `default` silences `-Wswitch` even on an enum.
+4. Uninitialised `len` -> garbage bytes sent. At `-O0`, GCC usually doesn't warn about maybe-uninitialised variables.
+5. `%021X` means width 21, zero-padded,`unsigned int`. `-Wall` caught it: `format '%X' expects 'unsigned int' ... 'long unsigned int'`.
+6. You can't report a failure through the channel that just failed: a "queue full" event would be dropped by the full queue.
+7. That counter disappeared with the mailbox (xQueueOverwrite can't count overwrites).
+
+*Fix:*
+1. `UART_TX_BUFFER_SIZE 512U` (power of two required; < 0.5 % of the F411's 128 KB SRAM, which is a property of the STM32F411, not of the Cortext-M4 core). Checked the define in GDB, which rules out the silent 32-byte fallback.
+2. Check len < 0 and clamp to sizeof - 1, in one common tail after the switch.
+3. Cast the switch to (LogEvent_ID_e) and add `-Wall -Wextra -Wswitch-enum` (it warns event with a default).
+4. Every case sets `len`. 
+5. `0x%021X`.
+6. Delected `EVT_QUEUE_FULL`; drops are counted locally and reported later by the status event.
+7. The status event became: `arg0` = logQueue waiting, `arg1` = SensorTask log drops, `arg2` = CanTxTask log drops, `arg3` = UART TX drops (getter in `uart.c`).
+
+*Calculations:* Longest status line = 84 fixed characters + 4 * 10 digits = 124 < 127 usable. At 115200 baud, one character = 10 bits * 8.68 µs = 86.8 µs. Normal load (~100 bytes/500 ms) against UART capacity (~5700 bytes / 500 ms) leaves a huge sustained margin.
+
+**FreeRTOS Sensor Node - Stage 1: fully static allocation and the stack-overflow hook:**
+*Problems encountered:*
+1. `configASSERT(xLoggerHandle)` after `xTaskCreate`.
+2. In the overflow hook I declared `volatile char *vAppSOH_TaskName`.
+3. Turning dynamic allocation off: how do the idle and time tasks get memory.
+
+*Root cause:*
+1. `xTaskCreate` writes the handle only on success. On failure the local stays uninitialised (non-zero garbage), so the assert passes. `xTaskCreateStatic` returns the handle, or NULL on failure, so asserting the handle is correct there.
+2. C declarations read right to left: `volatile char *p` makes the characters volatile. The pointer has to be volatile so the store survives `-O2`: `char * volatile p`.
+
+*Fix:*
+- `xQueueCreateStatic`/`xTaskCreateStatic` for everything.
+- `configSUPPORT_DYNAMIC_ALLOCATION 0`, no `heap_x.c` in the Makefile, and `configKERNEL_PROVIDED_STATUS_MEMORY 1` (V11) for idle/timer.
+- `configCHECK_FOR_STACK_OVERFLOW 2` with the hook (`taskDISABLE_INTERRUPTS`, store the name, for(;;)). Method 2 checks the last 16 bytes of the `0xA5` fill pattern only at context switches.
+- Logger stack; 256 words = 1 KB (estimate: newlib-nano `snprintf` 300-500 B + 128 B line buffer + up to ~200 B FPU exception frame + locals). The depth parameter is in words. `configMINIMAL_STACK_SIZE` is left alone, because it sizes the idle task.
+
+*Measurements:* `arm-nona-eabi-size`: text 37077, data 84, bss 5528. The whole system uses ~5.5 KB of RAM, all known at link time.
+
+**FreeRTOS Sensor Node - Stage 1: vTaskDelay vs xTaskDelayUntil, overruns:**
+*Prediction vs result:* I predicted that `vTaskDelay` is relative to the call and `xTaskDelayUntil` absolute. Confirmed by the exact 500-tick spacing.
+
+- `vTaskDelay` -> period = work + delay. Drift accumulates: 15 ms of work -> 515 ms periods -> 1.5 s behind after 100 cycles. Preemption, ISRs and the n-1 tick rounding also stretch it.
+- `xTaskDelayUntil` -> fixed release times (0, 500, 1000, ...). Jitter is possible but doesn't accumulate, as long as work < period.
+- On overrun it retuns `pdFALSE` and advances `xLastWakeTime` by only one period, so a 1600 ms overrun replays 3 cycles back to back. That starves the lower tasks and produces 3 near-identical readings.
+
+*Design decision:* For sampling tasks, skip missed periods, don't catch up. On pdFALSE, set `xLastWakeTime = xTaskGetTickCount()`. A missed sample can't be make up later; a late reading is just a reading of a different moment.
 
 # 2026-11-21
 
@@ -155,11 +266,41 @@
 **Evening:**
 - Implemented the vSensorTask (the vLoggerTask is next).
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - OSAL time abstraction (one driver, two kernels):**
+*Problems encountered:* My I2C, BMP280 and MCP2515 drivers called the bare-metal SysTick driver directly. I wanted to copy them into a "freertos" folder. Later I couldn't see how a "standalone" time_freertos.c could include FreeRTOS.h, and IntelliSense showed red squiggles.
 
-**Root cause at the register level:**
--
+*Root cause:* Two copies of a driver means every bug gets fixed once and forgotten once. The ERRIF bug would have lived in both. "Reusable" doesn't mean "contains everything it needs". The FreeRTOS kernel itself does `#include "FreeRTOSConfig.h"` for a file that only exists in the application. The squiggle is the editor's include path, not the compiler's.
+
+*Fix:* osal_time.h declares osal_get_ms() and osal_delay_ms(), which two implementations:
+* time_baremetal.c -> my SysTick driver.
+* time_freertos.c -> xTaskGetTickCount / vTaskDelay.
+
+The application's Makefile compiles exactly one of them and provides the include paths: kernel include/, portable/GCC/ARM_CM4F, the folder with FreeRTOSConfig.h, and systick/ for bare metal. OSAL has no submodules. SysTick became a dependency of the bare-metal application, not of the drivers.
+
+*Design decision:*
+- Select the implementation at link time in the Makefile, not with #ifdef USR_FREERTOS in app_config.h. If both files are compiled you get a "multiple definition" link error; if neither, "undefined reference". With #ifdef, a file than forgets to include the config silently falls back to the default and you get a buld that mixes both. app_config.h is for parameters, not for swapping implementations.
+- Named osal_time.h, not time.h, which collides with newlib's `<time.h>` through -I paths. Functions prefixed `osal_`.
+- Two README rules: "compile exactly one" and "time_baremetal.c requires the SysTick driver".
+
+**FreeRTOS Sensor Node - OSAL: osal_delay_ms rounding bug:**
+*Problems encountered:*
+1. First version: `vTaskDelay(pdMS_TO_TICKS(ms))`.
+2. First fix: `pdMS_TO_TICKS(ms + 1)`.
+3. Second fix: `pdMS_TO_TICKS(ms) + 1`, and I wrote down the requested ticks as "guaranteed".
+
+*Root cause:*
+- `vTaskDelay(n)` counts tick interrupts, and the first can come immediately, so it guarantees only n - 1 full ticks. At 1 kHz, delay(2) guarantees 1 ms and delay(1) guarantees nothing. mcp2515_reset() needs 2 ms for the oscillator start-up.
+- The +1 was in ms, not ticks. At 1 kHz they're identical, which hid the bug.
+- `pdMS_TO_TICKS` truncates. At 100 Hz, 5 ms -> 0 ticks, and `vTaskDelay(0)` doesn't block at all, it only yields.
+
+*Fix:* Ceiling conversion in uint64_t (like the kernel's own macro, to avoid overflow), then +1 tick: `(ms * configTICK_RATE_HZ + 999) / 1000 + 1`, with `ms == 0 -> 0`. Rule: `ticks = ceil(ms / tick_period) + 1`.
+
+*Verification (by calculation):*
+| Rate | Call | ceil | requested | guaranteed (n - 1) | needed |
+| ---- | ---- | ---- | --------- | ------------------ | ------ |
+| 100 Hz | delay(5) | 1 | 2 | 10 ms | 5ms |
+| 100 Hz | delay(15) | 2 | 3 | 20 ms | 15 ms|
+| 1 kHz | delay(2) | 2 | 3 | 2 ms | 2 ms |
 
 # 2026-11-20
 
@@ -169,11 +310,47 @@
 **Evening:**
 - Calculating the RC filter values for the project breadboard circuit.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Review of the bare-metal Week 21 MCP2515 error path (latent bug):**
+*Problems encountered:* I believed my Week 21 code "does nothing" when the CANable is unplugged. Tracing it showed it actually makes the node deaf.
 
-**Root cause at the register level:**
--
+*Root cause (registe level):*
+1. No ACK -> TEC rises -> EFLG gets EWARN/TXWAR and then TXEP.
+2. The EFLG change sets ERRIF in CANINTF -> INT goes low -> EXTI15 fires once.
+3. The handler treats TXEP as "something else" and clears ERRIF only `if (EFLG == 0)`.
+4. TXBO, TXEP, RXEP, TXWAR, RXWAR and EWARN (bits 5-0) are read-only status bits that mirror the counters. Only RX1OVR/RX0OVR (bits 7-6) can be cleared by the MCU. So EFLG never reads 0, ERRIF is never cleared, and INT stays low permanently.
+5. EXTI15 is configured for the falling edge only. With INT already low there's never another edge, so later RX frames never interrupt. This survives replugging the CANable.
+
+My first fix idea, "clear ERRIF when at least one of bits 5-0 is set", was also wrong. ERRIF is an event ("the error state changed", per the ERRIE wording), not the state itself.
+
+*Fix (planned, for the RX task in Week 31/32):* Read EFLG and log the state -> clear RX0OVR/RX1OVR -> clear ERRIF unconditionally. That gives one interrupt per state change.
+
+*Verification:* Still open. Unplug test, then in GDB check that ERRIF = 0, TXEP = 1, and PB15 IDR = high. Week 30 runs with CANINTE = 0 (TX only, no RX task), so this is a TODO.
+
+**FreeRTOS Sensor Node - Stage 0: EXTI0 NVIC priority:**
+*Design decision:* EXTI0 calls xSemaphoreGiveFromISR, so it must not be a zero-latency ISR. It needs a numeric priority >= configMAX_SYSCALL_INTERRUPT_PRIORITY. I chose 5: 5 << 4 = 0b0101 0000 = 0x50 in the IP byte (only the top 4 bits are implemented). Named BUTTON_IRQ_PRIORITY, and the priority is set before the ISER enable. With configASSERT defined, a forgotten priority (reset value 0) is caught the first time the ISR calls the API.
+
+**FreeRTOS Sensor Node - RC debounce design (worst case):**
+*Problems encountered:* Three attempts failed the requirement τ >= 5 ms.
+1. Internal pull-up, R = 50 kOhms -> C = 100 nF. The internal pull-up is 30-50 kOhms. With a chip at 30 kOhms, τ = 3 ms.
+2. External 10 kOhms, 470 nF. I rounded down: τ = 4.7 ms nominal. I also ignored tolerances: with -20 % C and -5 % R, τ = approx. 3.6 ms.
+3. 560 nF. With 1 % resistors and C at -20 % (448 nF): τ = 448 nF * 9.9 kOhms = 4.44 ms < 5 ms. Rejected.
+
+*Root cause:*
+Worst-case design means taking, for each tolerance, the value that hurts you, and rounding standard values in the direction that keeps the guarantee.
+
+*Fix:* External 10 kOhms 1 % resistor with the internal pull-up off (PUPDR = 00; otherwise it sits in parallel). 680 nF:
+- min corner 544 nF * 9.9 kOhms = 5.39 ms.
+- max corner 816 nF * 10.1 kOhms = 8.24 ms.
+
+Release delay t = -τ * ln(0.3) = 1.2τ = 6.5-9.9 ms.
+
+The release delay doesn't matter. EXTI triggers on the falling edge (press), where the switch discharges C instantly. The slow rise is on release. A human-scale soft deadline is ~100 ms. The only side effect is a minimum gap of ~10 ms between presses.
+
+*Design decision (hardware change):* I had no 684 ceramic (the biggest was 104), so I used 1µF electrolytic, -lef (stripe) to GND. Worst case at +-20%: τ = 7.9-12.1 ms, release delay 9.5-14.6 ms. Leakage of ~1 µA * 10 kOhms = 10 mV, negligible. A 104 would have needed ~50 kOhms, a weaker, noisier pull-up.
+
+*Measurements:*
+- AN8009, out of circuit: 1.045 µF, so the actual τ = approx. 10.5 ms.
+- DC check: PA0 released 3.3 V, pressed 92.5 mV, far below V_IL = 0.3 * VDD = 1 V. The 92 mV is contact resistance * 0.33 mA.
 
 
 # 2026-11-19
@@ -184,11 +361,47 @@
 **Evening:**
 - Learned about deadlines and a mailbox queues. Now it kinda makes sense.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 0: priorities and deadlines:**
+*Problems encountered:*
+I justified SensorTask = 4 with "the BMP280 conversion takes 6.4 ms" and CanTxTask = 3 with "a frame takes 222 µs, and starving it breaks nothing". Then I argued CanTxTask ha no deadline because its work takes only tens of µs.
 
-**Root cause at the register level:**
--
+*Root cause:*
+I kept mixing up execution time (C) and deadline (D).
+- The 6.4 ms is the BMP280 converting while the task should be Blocked; it isn't in C.
+- The 222 µs is the MCP2515 hardware putting bits on the bus; it's in neither C nor R of the task.
+- In forced mode nothing overwrites the BMP280 result, so there's no hardware deadline there.
+- A deadline doesn't come from the task's code. It comes from whoever consumes the output. CanTxTask waiting for SensorTask is CanTxTask's release (its trigger), not its deadline.
+
+*Fix:* Recipe:
+1. For each task: output -> consumer -> when does lateness hurt? -> D and its kind (hard, firm, soft).
+2. Measure worst-case C; blocking waits are not C.
+3. Shortest D gets the highest priority.
+4. Check R <= D, where R = C + higher-priority C + blocking.
+
+| Task | Consumer | Deadline |
+| ---- | -------- | -------- |
+| SensorTask | CanTxTask | firm, < 500 ms; wants low sampling jitter |
+| CanTxTask | receiving ECU's timeout monitor | hard from the receiver's side; well inside the period |
+| StatusTask | me at the button | soft, ~100s of ms |
+| LoggerTask | me at minicom | soft, effectively none |
+
+*Design decision:*
+Sensor 4, CanTx 3, Status 2, Logger 1. The real reason: produce-higher gives SensorTask minimal sampling jitter, and CanTxTask's C is so small that the frame still goes out within a few ms. Either 4/3 or 3/4 works here, because both deadlines are hundreds of ms and both response times are a few ms.
+
+**FreeRTOS Sensor Node - Stage 0: CAN TX with no ACK:**
+*Problems encountered:*
+What happens to CanTxTask if nobody ACKs its frame? I first proposed a 1 ms timeout (approx. 4 * the 270 µs worst-case frame) followed by an abort.
+
+*Root cause:*
+With no ACK, the MCP2515 retransmits forever and TXREQ never clears. The TEC rises by 8 per error until error-passive at 128. After that, an ACK error with no other node signalling doesn't raise the TEC any further, so a lone transmitter never reaches bus-off. Waiting for TXREQ makes R unbounded: busy-polling also starves Status and Logger, and even blocking between polls never ends. A fixed 1 ms timeout would also about healthy frames on a loaded bus, where a low-priority ID can legitimately lose arbitration for several ms.
+
+*Fix / Design decision:* Check-before-load.
+When the next reading arrives (500 ms later), TXREQ should have been clear for a long time, so "TXREQ still set" is the fault detection. No separate timer is needed, and CanTxTask never waits on a healthy bus.
+
+From the datasheet: a frame already on the bus finishes its current attempt before the abort takes effect, and TXB0 can't be written while TXREQ is set. So: abort -> bounded wait <= 2 ms (one attempt = 270 µs + an error frame) -> log EVT_CAN_TX_ERROR -> load the fresh frame.
+
+*Calculations:*
+Frame = SOF 1 + arbitration 12 + control 6 + data 64 + CRC 16 + ACK 2 + EOF 7 = 108 bits, + 3 interframe = 111 bits * 2 µs = 222 µs nominal. With worst-case bit stuffing (+~ 24 bits), ~135 bits = approx. 270 µs.
 
 # 2026-11-18
 
@@ -218,6 +431,27 @@ Rule: one queue item = one complete message. I chose the log event design. The i
 - The event ID is a uint8_t field, assigned from an enum with an explicit cast. An enum-typed field is normally int-sized (4 bytes); a uint8_t gives a known size.
 - 4 * uint32_t args, because the biggest event (the button status) needs 4. Every item pays for the largest event. I chose the simplest option over splitting or packing, because the project is about queues, not item granularity.
 - {arg0..arg3, tick, uint8_t event_id} = 21 bytes + 3 bytes of tail padding = 24 bytes.
+
+**FreeRTOS Sensor Node - Stage 0: queue lengths, overflow policy, drop counters:**
+*Problems encountered:*
+1. I sized sensorQueue at 32 "because power of two", which is 16 s of tolerated stall.
+2. I wanted drop-oldest for logQueue, and called it "LIFO".
+3. For the shared log_dropped++ race, I proposed letting only one task write to logQueue.
+
+*Root cause:*
+1. Power-of-two sizes mattered only for my bare-metal ring buffer's index mask. The kernel wraps its pointers with a compare. A length must come from the stall you're willing to absorb, and a 16 s old reading is worse than none: it looks valid but describes the past.
+2. Drop-oldest is still FIFO, just with a different overflow policy. FreeRTOS only has it built in for length 1 (xQueueOverwrite). For logs it's also the wrong choice: the first error is usually the root cause.
+3. That would remove the point of a log queue. Many producers on one queue is safe, because the kernel protects its own queue operations. The counter was the problem. x++ is load/add/store, so one increment is silently lost; nothing is "overwritten".
+
+*Fix / Design decision:*
+| Item | Decision |
+| ---- | -------- |
+| sensorQueue | mailbox: length 1, xQueueOverwrite, 16-byte item {int32 temp, uint32 press, uint32 seq, uint32 tick}; loss detected by a seq gap at the receiver (42 -> 44) |
+| logQueue | length 6, 24-byte item, drop-newest (send timeout 0) + count |
+| Drop counters | one per producer, written only by that producer; StatusTask only reads (an aligned 32-bit read is atomic on Cortex-M4) |
+| RAM | ~96 + ~224 bytes |
+
+I first chose length 4 (2s of stall) with drop-newest. I switched to the mailbox because drop-newest would make CanTxTask send 2 s old readings first after a stall.
 
 **Root cause at the register level:**
 -
