@@ -33,6 +33,7 @@
 
 **Morning:**
 - Completed the JOURNAL logs for 18.11, 19.11, 20.11, 21.11 and 22.11.
+- Completed the JOURNAL logs for 23.11 and 24.11.
 
 **Evening:**
 
@@ -102,8 +103,8 @@
 **Evening:**
 - Continued working on CanTxTask and fixing its bugs.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - Stage 3: frame layout and CanTxTask design:**
+
 
 **Root cause at the register level:**
 -
@@ -119,11 +120,24 @@
 **Evening:**
 - Continued working on Stage 3: Sensor queue.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - MCP2515 driver: mcp2515_configure() and a preprocessor trap:**
+*Problems encountered:*
+1. The new `mcp2515_configure()` didn't call `mcp2515_reset()`.
+2. `#if (MCP_INTERRUPT_MODE == MCP_INTERRUPT_ENABLED)`, where the option names were defined only in `app_config.h`.
+3. Unused CNF/CANCTRL readbacks.
+4. `mcp2515_init()` (EXTI15/NVIC) ran even in interrupt-disabled mode. 
+5. Tagged `v2.0`, then added the missing header declaration afterwards (`git status`: "HEAD detached from v2.0").
 
-**Root cause at the register level:**
--
+*Root cause:*
+1. CNF1-3 are writable only in Configuration mode. After an STM32 reflash with the MCP2515 still powered and in Normal mode, the CNF writes are silently ignored.
+2. In `#if`, an undefined identifier evaluates to 0. If mcp2515.c doesn't see `app_config.h`, the mode falls back to 0, `ENABLED` is undefined = 0, `0 == 0`, and interrupts get enabled: the opposite of the intended default.
+5. At tag `v2.0`, mcp2515.c defined `mcp2515_configure` but mcp2515.h did not declare it.
+
+*Fix:*
+- Reset first, then a CNF readback compare that returns `MCP_CONFIGURE_ERROR` on mismatch (a cheap SPI/chip test: a loose MISO shows up as a clear error instead of a node running at the wrong bit rate). Mode change polled with a 10 ms timeout. The interrupt setup is inside the `#id`.
+- The driver owns its option names (mcp2515.h, same fix in uart.h); `app_config.h` only selects one. Added `-Wundef`.
+0 CNF values moved into `app_config.h` with the derivation: 8 MHz osc, BRP = 0 -> Tq = 250 ns; SyncSeg 1 + PropSeg 2 + PS1 3 + PS2 2 = 8 Tq = 2 µs = 500 kbit/s, sample point 75%.
+- Tagged `v2.0.1` on the fixed commit. A published tag is never moved.
 
 # 2026-11-23
 
@@ -135,11 +149,64 @@
 - Built a breadboard circuit and tested the Stage 2: both normal and error (pulled out the SDA wire) paths. 
 - Built a breadboard ciruit for the Stage 3: CanTxTask + mailbox.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Sensor Node - BMP280 driver v2: moving the state machine into the driver:**
+*Problems encountered:*
+I had copied the BMP280 state-machine `switch` from `main()` into a new project for the 4th or 5th time. Moving it into `BMP280_Process()` caused a series of bugs:
+1. `&hbmp` copied into a function where `hbmp` is already a pointer, which gives `BMP280_HandleTypeDef **` and writes into the stack.
+2. `hbmp = NULL;` in `BMP280_Configure` to "zero" the struct.
+3. Configure set 5 fields, while the handle is a task-stack local, so the rest was garbage.
+4. `BMP280_Process` had no `return` at the end.
+5. A NULL check returned `BMP280_ERROR` from a function returning `BMP280_ProcessState_t`.
+6. After removing the per-measurement resets from READY, measurement #2 timed out, and moving them back into the READY case didn't help.
+7. `StartMeasurement` read `hbmp->state` before its NULL check.
+8. I needed a decision on what follows calibration.
 
-**Root cause at the register level:**
--
+*Root cause:*
+2. It only changed the local copy of the pointer. The next line writes through NULL to address 0, the flash alias, which faults.
+3. If `request_status` happened to equal `REQUEST_FIRED`, `Init`'s first call would wait for a transaction that was never started.
+4. Undefined behaviour: the caller reads whatever is in r0.
+5. `BMP280_ERROR = 1 = BMP280_PROCESS_BUSY`, so the caller loops forever. C converts between enums silently.
+6. `measure_start_tick_status` stayed `ALREADY_CAPTURED` from measurement #1, so `osal_get_ms() - measure_start_tick >= 15` was true on the first poll (~500 ms stale). In the RTOS the READY case never executes: the transition into READY happens inside COMPENSATE, and SensorTask stops calling Process once in sees READY. The bare-metal super-loop always passed through READY once, which hid the dependency.
+8. Going to READY right after calibration would report "reading ready" before any measurement had happened.
+
+*Fix:*
+- `BMP280_Configure()`: NULL checks, `memset(hbmp, 0, sizeof(*hbmp))`, then explicit `request_status`/`measure_start_tick_status`, and it returns a status.
+- `StatusMeasurement()`: NULL check first, accepted only in IDLE or READY, and it resets `retries`, `measure_start_tick`, the tick status and `request_status`. It runs exactly once per measurement, whatever the caller's loop looks like.
+- `Process()`: runs one step, then a second `switch` over all states (checked by `-Wswitch-enum`) maps the state to IDLE/BUSY/READY/FAILED, with `return FAILED` after it for corrupted state values.
+- Calibration ends in IDLE (calibrated, no reading yet).
+- Step functions, `enter_error` and the compensation are `static` and removed from the header (a `static` definition after a non-static declation doesn't compile).
+- The error counters moved into the handle.
+
+*Design decision:*
+- The handle pattern: the driver defines the type, the application owns the instance (two BMP280 at 0x76/0x77 = two handles). The handle is owned by SensorTask, never a `main()` local.
+- Versioning: tagged `v1.0` (old API) and `v2.0` in the driver repo, plus `phase4-complete` in embedded-journey before bumping. Pinned projects keep building against their recorded commit.
+
+**FreeRTOS Sensor Node - Stage 2: real BMP280 in SensorTask:**
+*Problems encountered:*
+1. No init phase: Configure leaves the driver in INIT, the first `StartMeasurement` was refused (result ignored), Process walked INIT -> calibration -> IDLE, and then returned IDLE forever, while the inner loop only exits on READY/FAILED.
+2. An empty `if (configure_res != BMP280_OK) {}`. I didn't know what to do on an error.
+3. A refused `StartMeasurement` was logged as a successful reading.
+
+*Root cause:*
+1. Nobody handled the IDLE result after init.
+2. Two kinds of failure need different handling. A programming error (NULL argument) can't happen in a correct program, so stop with `configASSERT`. A runtime fault (missing chip, bus error) gets reported and the system keeps running. Configure can only fail on NULL.
+3. `process_res` carried over from the previous period (READY), and the log entry was decided in two places.
+
+*Fix:*
+* An init loop inside SensorTask, before the main loop: `I2C_Process` + `BMP280_Process` every 2 ms (`xTaskDelayUntil`, blocking, so it does not spin at priority 4) until IDLE or FAILED. It has to be inside the task: the OSAL timeouts run on the kernel tick, and SensorTask owns the BMP280.
+* `process_res = FAILED` at the top of every period; only a completed inner loop sets READY.
+* The fail even carries `(uint32_t)hbmp.last_error_code`.
+* Checked that `I2C_Init()` doesn't call `osal_delay_ms`, so it may run before the scheduler. `hi2c` must stay non-static, because `i2c.c` reaches it via `extern`.
+
+*Verification:*
+* `temp = 2454` (24.54 degrees C), `press = 25 966 514` (divide by 256 = 101 432 Pa = 1014.hPa), +- 1500 counts of noise (+-6 Pa at oversampling x1).
+* Finger on the sensor: 24.5 -> 27.1 degrees C, then a slow decay.
+* Ticks 28, 528, 1028, ...: exactly 500 apart. The 28 ms offset = init (chip ID + calibration) + one measurement, in 2 ms poll steps.
+* `seq = 0` at tick 28, no gaps.
+
+*Measurements (fault test):* Pulled SDA -> `BMP280 read failed, err = 1` every 500 ms, logger alive. `err = 1` is `BMP280_ERROR`, not `ERR_TIMEOUT`(2): with no ACK the transaction fails immediately. It stays failed after replugging: 3 retries -> FAULT -> DEAD, and `StartMeasurement` refuses DEAD.
+
+*Design decision:* BMP280 faults are latched; recovery requires a reset. It's detected, reported every period and contained, which meets the done bar. Recovery after a cool-down would be an optional extension.
 
 # 2026-11-22
 
