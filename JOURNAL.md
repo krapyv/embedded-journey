@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-11-30
+
+**Morning:**
+- Wrote the greater part of the Week 30 README.md.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-11-29
 
 **Morning:**

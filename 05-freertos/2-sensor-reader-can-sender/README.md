@@ -1,3 +1,202 @@
+# FreeRTOS Sensor Reader + CAN sensor
+A FreeRTOS CAN sensor node: BMP280 readings are broadcast on CAN, and every event is logged over UART. The tasks talk to each other only through queues and semaphores. The only shared variables are single-writer and atomic-read drop counters.
+SensorTask every 500 ms initiates a BMP280 measurement. Once it got it, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueIverwrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading converts to CAN frame and moves to the MCP2515 TXB0. Depending on the result (sent over CAN, error etc) the logQueue (length 6) is getting populated. In LoggerTask depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the 128-byte buffer populates with a formatted string and sends over UART. 
+On a button press, StatusTask posts a status event to logQueue with the number of messages waiting in logQueue and the drop counters.
+It sits on top of the existing USART driver and newly created `osal_time.h` that declares `osal_get_ms()` and `osal_delay_ms()`. The FreeRTOS implementation `time_freertos.c` implements `osal_get_ms()` and `osal_delay_ms()` using `xTaskGetTickCount`/`vTaskDelay`.
+
+## Task table
+
+| Task | Trigger | Priority | Reads from | Writes to |
+| ---- | ------- | -------- | ---------- | --------- |
+| SensorTask | every 500 ms | 4 (the highest priority) | BMP280 | sensor mailbox|
+| CanTxTask | mailbox | 3 | mailbox | MCP2515 TXB0, logQueue |
+| LoggerTask | logQueue | 1 | logQueue | UART |
+| StatusTask | button | 2 | counters | logQueue |
+
+## Project Structure
+
+```text
+third_party/FreeRTOS-Kernel/
+├── tasks.c     # Task creation, scheduling, and lifecycle management
+├── list.c      # Circular, doubly linked list implementation
+├── queue.c     # Inter-task communication and synchronization primitives implementation, FIFO queues
+├── portable/GCC/ARM_CM4F/     # Hardware- and compiler-specific FreeRTOS port directory for ARM Cortex-M4F
+│    └── port.c      # Low-level hardware functions implementation: SysTick timer, PendSV and SVC interrupt handlers configuration, FPU register context saving management
+│
+2-sensor-reader-can-sender/
+├── config/     # Project-specific kernel configuration
+│    └── FreeRTOSConfig.h      # Kernel customization, feature inclusion/exclusion, memory and hardware settings
+│
+├── main.c      # Application entry point: tasks static instances and queues, tasks: vLoggerTask, vCanTxTask, vSensorTask, vStatusTask, button initialization, main initialization, PRIORITY_INVERSION_TEST (compile-time #if)
+├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_ISR chosen, priorities, periods, buffer sizes, queue lengths
+├── sensor_reading.h    # SensorReading struct
+├── log_event.h    # LogEvent struct, Event_ID enum
+├── startup_stm32f411ceux.s     # Vector table definition, stack allocation, and Reset_Handler assembly
+├── stm32f411.ld                # Linker script mapping text, data, and bss sections to FLASH and SRAM
+├── decode_frame.py    # Python/python-can decoder for human-readable CAN frame output, prints the time since the previous frame, and flags any sequence gap
+│
+reusable_drivers/
+├── core/   # ARM Cortex-M4 and STM32F411 register definitions
+│    ├── stm32f411.h     # Memory boundaries and register definitions for AHB/APB peripherals
+│    └── core_cm4.h      # Register layout definitions for NVIC and SysTick architectures
+│
+├── devices/bmp280      
+│    ├── bmp280.h        # Device handle, state machine enums, register map, and public API signatures
+│    └── bmp280.c     # BMP280 peripheral driver: state machine functions, calculation and compensation functions
+├── devices/mcp2515      
+│    ├── mcp2515.h        # SPI instructions, CAN register addresses, state enums, and public API signatures
+│    └── mcp2515.c       # MCP2515 peripheral driver:  transaction, ISR and util functions
+│
+└── periph/     # Portable peripheral drivers
+    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
+    ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
+    ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
+    ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
+    ├── uart.c      # USART2 register configuration and DMA1 Stream 6 transfer invocation
+    └── uart.h      # USART2 bit definitions, control macros, and function declarations
+```
+
+## Architecture Decisions
+
+1. Semaphores:
+
+The PA0 button ISR gives a binary semaphore to StatusTask. The `EXTI0_IRQHandler` calls `xSemaphoreGiveFromISR`. Since the PA0 button has the NVIC priority of 5U, the NVIC priority rule (numerically >= `configMAX_SYSCALL_INTERRUPT_PRIORITY`) is satisfied.
+
+* Binary semaphore: ISR only gives, StatusTask only takes:
+The signalling pattern: giving it back in the task would loop forever and starve the logger.
+
+2. LogQueue struct size:
+
+A queue item has one fixed size. Every item is as big as the event that needs the most arguments, even a event that uses only one.
+
+Each event needs some numbers to describe what happened. The even ID says what happened, the arguments carry the details.
+
+| Event | Format line | Arguments needed |
+| ----- | ----------- | ---------------- |
+| `EVT_CAN_TX_OK` | "CAN TX ok, seq = %lu, temp = %ld, press = %lu\r\n" | 3 |
+| `EVT_CAN_TX_ERROR` | "CAN TX error, EFLG = 0x%02lX, seq = %lu\r\n" | 2 |
+| `EVT_CAN_CONFIG_FAIL` | "CAN TX config fail, seq = %lu\r\n" | 1 |
+| `EVT_CAN_TX_DEAD` | "CAN TX dead, seq = %lu\r\n" | 1 |
+| `EVT_SENSOR_READ_FAIL` | "BMP280 read failed, err = %lu\r\n" | 1 |
+| `EVT_BUTTON_STATUS` | "logQ wait = %lu, sensorTask drops = %lu, CanTxTask drops = %lu, UART TX drops = %lu\r\n" | 4 |
+| `EVT_PI_RESULT` | "PI wait = %lu, lock type = %lu\r\n" | 2 |
+
+EventID - uint8_t
+arg0..3 - uint32_t
+Timestamp (tick) - uint32_t
+
+LogQueue sizeof = uint8_t + 5 * uint32_t = 1 + 5 * 4 = 1 + 20 = 21 bytes + 3 bytes of tail padding = 24 bytes.
+
+Text formatted only in LoggerTask.
+
+3. LogQueue length 6:
+
+LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more), so the queue only has to absorb short burts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six formatted lines.
+
+4. One owner per peripheral:
+
+SensorTask -> I2C/BMP280, CanTxTask -> SPI/MCP2515, LoggerTask -> USART2.
+No two tasks ever touch the same peripheral, so no locks are needed.
+
+5. Fully static allocation:
+
+`configSUPPORT_DYNAMIC_ALLOCATION 0`. No runtime heap, all RAM use is known at link time, and accidental dynamic calls don't compile.
+
+6. Priorities:
+
+* Sensor 4, CanTx 3, Status 2, Logger 1:
+Ordered by deadline: sampling and the CAN frame have real deadlines, the status line is soft, and the log has no deadline.
+
+* Producer above consumer (Sensor > CanTx):
+Minimal sampling jitter; CanTx's CPU work is tens of µs, so the frame still leaves microseconds later.
+
+7. SensorQueue as mailbox (length 1, `xQueueOverwrite`):
+
+A reading is state: only the freshest matters, and losses show up as seq gaps at the receiver.
+
+8. Log overflow: drop newest, timeout 0, per-producer drop counters.
+
+The oldest line is usually the root cause; producers are never delayed by the logger; every loss is counted.
+
+9. OSAL time layer (`osal_get_ms`, `osal_delay_ms`), implementation chosen by the Makefile.
+
+Drivers don't depend on the OS; one source for bare-metal and FreeRTOS.
+
+10. `osal_delay_ms` rounds up and adds 1 tick.
+
+`vTaskDelay(n)` guarantees only n-1 ticks, and `pdMS_TO_TICKS` truncates.
+
+11. RC debounce:
+
+10 kOhms 1 % + 1 µF (τ = approx. 10.5 ms), external pull-up. One edge per press (measured: without RC - 25. With RC - 10. 25 -> 10). Designed for the worst-case corner.
+
+12. CAN frame: 
+
+ID 0x100, DLC 8: temp int16 (0.01 °C), pressure uint32 (Q24.8), seq uint8, 1 reserved byte.
+
+One TX buffer, temperature and pressure as one consistent snaphot, and a 1-byte alive counter as in real ECUs.
+
+13. MCP2515 interrupts disabled:
+
+TX-only with polling; the RX task deferred for the later projects.
+
+14. CAN check-before-load, no TX interrupts:
+
+TXREQ still set at the next reading = failure; no extra timer or IRQ.
+
+15. SensorTask `xTaskDelayUntil` with a 500 ms period; resync on overrun:
+
+Fixed release times; for sampling, missed periods are skipped, not replayed.
+
+16. Seq assigned by SensorTask, only on successful readings:
+
+It's assigned where the data is created, so downstream losses become visible gaps; a failed reading produces no frame (the receiver's timeout catches it).
+
+17. Priority inversion test:
+
+- L (low): takes a lock, busy-works for 50 ms, gives it back.
+- H (high): wakes slightly after L has taken the lock, takes it, and measures how long it waited (tick before vs after the take).
+- M (medium): wakes while H is blocked and busy-loops for 200 ms without touching the lock.
+
+* Tasks:
+| Task | Priority | Role |
+| ---- | -------- | ---- |
+| LoggerTask | 1 | prints the results |
+| L | 2 | takes the lock, works ~50 ms, gives it back |
+| M | 3 | wakes while H is blocked, works ~200 ms, never touches the lock |
+| H | 4 | takes the lock, measures how long it waited, logs it |
+
+## Priority inversion test results
+
+1. Binary semaphore:
+
+| t (ms) | Running | Why |
+| ------ | ------- | --- |
+| 0 | L | takes the lock. stats its loop |
+| 10 | H -> blocks -> L | the lock is held; no owner known, so no inheritance |
+| 20 | M | M (3) > L (2), and M doesn't need the lock |
+| 220 | L | M blocks; L's elapsed time is long past 50 -> exits the loop at once, gives |
+| 220 | H | gets the lock -> wait = 220 - 10 = 210 |
+
+H, the most important task, waited for M, a task that doesn't even use the resource. That's the unbounded part.
+
+2. Mutex:
+
+| t (ms) | Running | Why |
+| ------ | ------- | --- |
+| 0 | L | takes the mutex |
+| 10 | H blocks -> L inherits priority 4 | the kernel knows L owns the mutex |
+| 20 | still L | M (3) < L (now 4), so M stays Ready |
+| 50 | L gives -> drops back to 2 -> H runs | wait = 50 - 10 = 40 |
+| after H | M | runs its 200 ms afterwards |
+
+FreeRTOS mutexes use Priority Inheritance protocol.
+When H blocks on a mutex held by L, L temporarily inherits H's priority, so M can no longer preempt it. L drops back to its priority when it gives the mutex.
+This limits H's wait to the length of L's critical section. It does not prevent deadlock.
+
+3. Conclusion:
+
+With binary semaphore, H (the most important task) waited 210 ms for M, a task that has no business with the lock. With mutex, it waited 40 ms, the remaining length of the task's critical section, which used the resource.
 
 ## Breadboard circuit
 
@@ -26,14 +225,26 @@ BMP280 sits directly behind Black Pill. Its pins face 3.3V power rail.
 * I2C is open-drain. The lines need pull-ups to VCC to define the idle high state. Without pull-ups configured either externally or internally, the lines float and the bus never reaches a defined idle state.
 - In the breadboard circuit there were used 4.7k Ohms pull-up resistors on both SDA and SCL connected to power rails (rise time 217ns from 1000ns available).
 
-The button placed behind the BMP280. It straddles the separatin channel. 
+The button placed behind the BMP280. It straddles the separation channel. 
 -  The PA0 wire (purple wire) is connected to a row of the terminal 1 (faces the power rail of 3.3V).
 - The GND wire (black wire) is connected to a row of the terminal 3 (diagonal from terminal 1, faces the power rail of 5V).
 
-The PA0-terminal 1 row also has a RC filter for bouncing filtering:
+The PA0-terminal 1 row also has a RC filter for debouncing:
 - A 10k Ohms resistor connected to the 3.3V power rail.
-- 1 μF electrolitic capacitor with the longer leg in the row PA0-terminal 1 alongside the resisor and the shorter one (with the stripe) in the unused row.
+- 1 μF electrolytic capacitor with the longer leg in the row PA0-terminal 1 alongside the resistor and the shorter one (with the stripe) in the unused row.
 - The shorter (with the stripe) leg of the capacitor shares the row with a GND wire (black wire).
+
+RC debounce: τ ≥ 5 ms. The RC filter works if the capacitor can't recharge to the input-high threshold during a bounce gap. The contact bounces for some time after a press or release. If τ is comparable to or longer with that bounce period, the voltage stays far from the threshold until the bouncing has stopped, so you get one edge. 
+Small tactile switches typically bounce for roughtly 1-5 ms, so I chose the higher end.
+
+A press reads 0, since the 10 kOhm resistor is a pull-up.
+
+* The UART to USB adapter:
+- GND is connected to ground rail (black wire).
+- TXD is connected to PA3 of the Blackpill (RX2) by a blue wire.
+- RXD is connected to PA2 of the Blackpill (TX2) by a yellow wire.
+
+IMPORTANT: the UART-to-USB adapter's VCC pin SHOULD be left unconnected. The Blackpill itself has the USB powering, so with the UART also having a connection to the 3.3V with the STM32, there are two power supplies with different or unregulated voltages fighting to drive the same rail. The STM32F411's 3.3V rail is being driven by its onboard regulator (fed from USB 5V -> 3.3V), and the UART adapter's VCC pin is also trying to source 3.3V onto that same rail, there are two low-impedance voltage sources both trying to set the same node - the one with a slightly higher effective voltage will attempt to push current backward into the other's regulator output. Some regulators can be damaged over time or immediately, depending on current and design margin.
 
 **Breadboard B:**
 Rail split: right rails = 3.3V, left rails = 5V. TXS0108E straddles the separation row — VA (3.3V) side faces right rails, VB (5V) side faces left rails.
@@ -61,12 +272,10 @@ TXS0108E VB (5V side) connected to the 5V power rail (red wire).
 TXS0108E GND is connected to the common ground rail (GND) (black wire).
 TXS0108E OE pin is connected to 3.3V power rail (orange wire).
 
+CAN terminates at both ends.
 The CANable GND is connected to the common ground rail (GND) (black wire).
 The CANable CAN_H and CAN_L are connected to the MCP2515 CAN_H and CAN_L respectively. The CAN_H wire is yellow, the CAN_L wire is green.
 
-* The UART to USB adapter:
-- GND is connected to ground rail (black wire).
-- TXD is connected to PA3 of the Blackpill (RX2) by a blue wire. 
-- RXD is connected to PA2 of the Blackpill (TX2) by a yellow wire.
+# How to run
 
-IMPORTANT: the UART-to-USB adapter's VCC pin SHOULD be left unconnected. The Blackpill itself has the USB powering, so with the UART also having a connection to the 3.3V with the STM32, there are two power supplies with different or unregulated voltages fighting to drive the same rail. The STM32F411's 3.3V rail is being driven by its onboard regulator (fed from USB 5V -> 3.3V), and the UART adapter's VCC pin is also trying to source 3.3V onto that same rail, there are two low-impedance voltage sources both trying to set the same node - the one with a slightly higher effective voltage will attempt to push current backward into the other's regulator output. Some regulators can be damaged over time or immediately, depending on current and design margin.
+## Known Limitations
