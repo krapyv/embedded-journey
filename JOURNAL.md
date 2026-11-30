@@ -35,6 +35,7 @@
 - Wrote the greater part of the Week 30 README.md.
 
 **Evening:**
+- Continued writing the Week 30 README.md.
 
 **Problems encountered:**
 - (None today) etc

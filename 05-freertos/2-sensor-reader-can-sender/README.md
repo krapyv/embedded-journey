@@ -1,6 +1,6 @@
 # FreeRTOS Sensor Reader + CAN sensor
 A FreeRTOS CAN sensor node: BMP280 readings are broadcast on CAN, and every event is logged over UART. The tasks talk to each other only through queues and semaphores. The only shared variables are single-writer and atomic-read drop counters.
-SensorTask every 500 ms initiates a BMP280 measurement. Once it got it, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueIverwrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading converts to CAN frame and moves to the MCP2515 TXB0. Depending on the result (sent over CAN, error etc) the logQueue (length 6) is getting populated. In LoggerTask depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the 128-byte buffer populates with a formatted string and sends over UART. 
+SensorTask every 500 ms initiates a BMP280 measurement. When the reading completes, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueIverWrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading is packed into a CAN frame and loaded into TXB0. Depending on the result (sent over CAN, error etc) an event is posted to logQueue. Depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the LoggerTask formats it into a 128-byte buffer and sends it over UART.
 On a button press, StatusTask posts a status event to logQueue with the number of messages waiting in logQueue and the drop counters.
 It sits on top of the existing USART driver and newly created `osal_time.h` that declares `osal_get_ms()` and `osal_delay_ms()`. The FreeRTOS implementation `time_freertos.c` implements `osal_get_ms()` and `osal_delay_ms()` using `xTaskGetTickCount`/`vTaskDelay`.
 
@@ -20,9 +20,9 @@ third_party/FreeRTOS-Kernel/
 ├── tasks.c     # Task creation, scheduling, and lifecycle management
 ├── list.c      # Circular, doubly linked list implementation
 ├── queue.c     # Inter-task communication and synchronization primitives implementation, FIFO queues
-├── portable/GCC/ARM_CM4F/     # Hardware- and compiler-specific FreeRTOS port directory for ARM Cortex-M4F
-│    └── port.c      # Low-level hardware functions implementation: SysTick timer, PendSV and SVC interrupt handlers configuration, FPU register context saving management
-│
+└── portable/GCC/ARM_CM4F/     # Hardware- and compiler-specific FreeRTOS port directory for ARM Cortex-M4F
+    └── port.c      # Low-level hardware functions implementation: SysTick timer, PendSV and SVC interrupt handlers configuration, FPU register context saving management
+
 2-sensor-reader-can-sender/
 ├── config/     # Project-specific kernel configuration
 │    └── FreeRTOSConfig.h      # Kernel customization, feature inclusion/exclusion, memory and hardware settings
@@ -40,6 +40,10 @@ reusable_drivers/
 │    ├── stm32f411.h     # Memory boundaries and register definitions for AHB/APB peripherals
 │    └── core_cm4.h      # Register layout definitions for NVIC and SysTick architectures
 │
+├── osal/   # Operating System Abstraction Layer
+│    ├── osal_time.h     # Time function headers
+│    └── time_freertos.h      # FreeRTOS implementation of time functions
+│
 ├── devices/bmp280      
 │    ├── bmp280.h        # Device handle, state machine enums, register map, and public API signatures
 │    └── bmp280.c     # BMP280 peripheral driver: state machine functions, calculation and compensation functions
@@ -47,13 +51,16 @@ reusable_drivers/
 │    ├── mcp2515.h        # SPI instructions, CAN register addresses, state enums, and public API signatures
 │    └── mcp2515.c       # MCP2515 peripheral driver:  transaction, ISR and util functions
 │
-└── periph/     # Portable peripheral drivers
-    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
-    ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
-    ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
-    ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
-    ├── uart.c      # USART2 register configuration and DMA1 Stream 6 transfer invocation
-    └── uart.h      # USART2 bit definitions, control macros, and function declarations
+├── periph/     # Portable peripheral drivers
+│    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
+│    ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
+│    ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
+│    ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
+│    ├── uart.c      # USART2 register configuration and USART2_IRQHandler
+│    └── uart.h      # USART2 bit definitions, control macros, and function declarations
+└── utils/ring_buffer    
+     ├── ring_buffer.c   # Ring buffer initialization and control functions
+     └── ring_buffer.h   # Ring buffer control struct and function 
 ```
 
 ## Architecture Decisions
@@ -67,9 +74,9 @@ The signalling pattern: giving it back in the task would loop forever and starve
 
 2. LogQueue struct size:
 
-A queue item has one fixed size. Every item is as big as the event that needs the most arguments, even a event that uses only one.
+A queue item has one fixed size. Every item is as big as the event that needs the most arguments, even an event that uses only one.
 
-Each event needs some numbers to describe what happened. The even ID says what happened, the arguments carry the details.
+Each event needs some numbers to describe what happened. The event ID says what happened, the arguments carry the details.
 
 | Event | Format line | Arguments needed |
 | ----- | ----------- | ---------------- |
@@ -91,7 +98,7 @@ Text formatted only in LoggerTask.
 
 3. LogQueue length 6:
 
-LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more), so the queue only has to absorb short burts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six formatted lines.
+LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more), so the queue only has to absorb short bursts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six formatted lines.
 
 4. One owner per peripheral:
 
@@ -134,7 +141,7 @@ Drivers don't depend on the OS; one source for bare-metal and FreeRTOS.
 
 ID 0x100, DLC 8: temp int16 (0.01 °C), pressure uint32 (Q24.8), seq uint8, 1 reserved byte.
 
-One TX buffer, temperature and pressure as one consistent snaphot, and a 1-byte alive counter as in real ECUs.
+One TX buffer, temperature and pressure as one consistent snapshot, and a 1-byte alive counter as in real ECUs.
 
 13. MCP2515 interrupts disabled:
 
@@ -234,8 +241,8 @@ The PA0-terminal 1 row also has a RC filter for debouncing:
 - 1 μF electrolytic capacitor with the longer leg in the row PA0-terminal 1 alongside the resistor and the shorter one (with the stripe) in the unused row.
 - The shorter (with the stripe) leg of the capacitor shares the row with a GND wire (black wire).
 
-RC debounce: τ ≥ 5 ms. The RC filter works if the capacitor can't recharge to the input-high threshold during a bounce gap. The contact bounces for some time after a press or release. If τ is comparable to or longer with that bounce period, the voltage stays far from the threshold until the bouncing has stopped, so you get one edge. 
-Small tactile switches typically bounce for roughtly 1-5 ms, so I chose the higher end.
+RC debounce: τ ≥ 5 ms. The RC filter works if the capacitor can't recharge to the input-high threshold during a bounce gap. The contact bounces for some time after a press or release. If τ is comparable to or longer than the bounce period, the voltage stays far from the threshold until the bouncing has stopped, so you get one edge. 
+Small tactile switches typically bounce for roughly 1-5 ms, so I chose the higher end.
 
 A press reads 0, since the 10 kOhm resistor is a pull-up.
 
@@ -265,17 +272,117 @@ MCP2515 INT is connected to the TXS0108E B4 pin (gray wire).
 STM32 PA5 (SCK) is connected to the TXS0108E A1 (yellow wire).
 STM32 PA7 (MOSI) is connected to the TXS0108E A2 (green wire).
 STM32 PA4 (CS) is connected to the TXS0108E A3 (white wire).
-STM32 PB15 (INT) is connected to the TXS0108E A4 (gray wire).
+STM32 PB15 (INT) is connected to the TXS0108E A4 (gray wire). Wired, unused in this project.
 
 TXS0108E VA (3.3V side) connected to the 3.3V power rail (red wire).
 TXS0108E VB (5V side) connected to the 5V power rail (red wire).
 TXS0108E GND is connected to the common ground rail (GND) (black wire).
 TXS0108E OE pin is connected to 3.3V power rail (orange wire).
 
-CAN terminates at both ends.
+CAN terminates at both ends: MCP2515 shorted J1 and the CANable termination switch.
 The CANable GND is connected to the common ground rail (GND) (black wire).
 The CANable CAN_H and CAN_L are connected to the MCP2515 CAN_H and CAN_L respectively. The CAN_H wire is yellow, the CAN_L wire is green.
 
 # How to run
 
+Clone the repository, navigate to the project directory, and execute the toolchain commands:
+
+```bash
+# Clean previous build artifacts and compile the firmware binary
+make clean
+make all
+
+# Flash the binary to the microcontroller using ST-LINK
+make flash
+
+# Check if the CANable is seen by the Linux
+ip link show type can
+
+# Configure and activate a CAN interface with the name can0 
+sudo ip link set can0 up type can bitrate 500000
+
+# use a written Python/python-can decoder to print the frames in human-readable way, print the time since the previous frame, and flag any sequence gap
+python3 decode_frame.py can0
+
+# or
+
+# grant the file "executable" permissions
+chmod +x decode_frame.py
+./decode_frame.py can0
+```
+
+Expected output of decode_frame.py:
+```bash
+seq=242   24.22 degC   1020.27 hPa  dt= 510.7 ms
+seq=243   24.22 degC   1020.21 hPa  dt= 510.8 ms
+seq=244   24.22 degC   1020.21 hPa  dt= 510.9 ms
+seq=245   24.22 degC   1020.25 hPa  dt= 510.5 ms
+seq=246   24.21 degC   1020.18 hPa  dt= 510.4 ms
+seq=247   24.22 degC   1020.21 hPa  dt= 510.3 ms
+seq=248   24.21 degC   1020.20 hPa  dt= 510.6 ms
+seq=249   24.21 degC   1020.20 hPa  dt= 510.5 ms
+seq=250   24.22 degC   1020.24 hPa  dt= 510.5 ms
+seq=251   24.20 degC   1020.17 hPa  dt= 510.5 ms
+seq=252   24.22 degC   1020.18 hPa  dt= 510.5 ms
+seq=253   24.21 degC   1020.23 hPa  dt= 510.5 ms
+seq=254   24.22 degC   1020.18 hPa  dt= 510.5 ms
+seq=255   24.22 degC   1020.21 hPa  dt= 510.4 ms
+seq=  0   24.20 degC   1020.19 hPa  dt= 510.5 ms
+seq=  1   24.20 degC   1020.22 hPa  dt= 510.6 ms
+seq=  2   24.22 degC   1020.18 hPa  dt= 510.5 ms
+seq=  3   24.22 degC   1020.18 hPa  dt= 510.6 ms
+```
+
+In new terminal window or tab:
+```bash
+# Check what name the UART-to-USB adapter has
+ls /dev/ttyUSB* /dev/ttyACM* /dev/serial/by-id/* 2>/dev/null
+
+# Open an UART serial communication session using minicom
+minicom -D /dev/ttyUSB0 -b 115200
+```
+
+Expected output of minicom:
+```bash
+CAN TX ok, seq = 0, temp = 2436, press = 26330712                               
+CAN TX ok, seq = 4, temp = 2437, press = 26330933                               
+CAN TX ok, seq = 8, temp = 2438, press = 26332066                               
+CAN TX ok, seq = 12, temp = 2438, press = 26332288                              
+CAN TX ok, seq = 16, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 20, temp = 2436, press = 26333471                              
+CAN TX ok, seq = 24, temp = 2436, press = 26331171                              
+CAN TX ok, seq = 28, temp = 2436, press = 26333471                              
+logQ wait = 0, sensorTask drops = 0, CanTxTask drops = 0, UART TX drops = 0     
+CAN TX ok, seq = 32, temp = 2436, press = 26330712                              
+CAN TX ok, seq = 36, temp = 2437, press = 26331155                              
+CAN TX ok, seq = 40, temp = 2437, press = 26329775                              
+CAN TX ok, seq = 44, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 48, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 52, temp = 2438, press = 26332288                              
+CAN TX ok, seq = 56, temp = 2438, press = 26330687                              
+CAN TX ok, seq = 60, temp = 2439, press = 26332510                              
+CAN TX ok, seq = 64, temp = 2438, press = 26332288
+```
+
 ## Known Limitations
+
+1. No CAN receive path:
+The node only transmits RX, the MCP2515 RX interrupt and the ERRIF fix (clear it unconditionally) are planned for Week 31/32.
+
+2. No watchdog:
+A task that hangs, or a peripheral wait without a timeout isn't detected or recovered. In this project there has already been the missing `spi_init`: the whole system went silect. The task watchdog is a later week.
+
+3. No end-to-end protection in the frame:
+There is a seq counter but no CRC. Byte 7 is reserved for a CRC-8 that isn't implemented yet.
+
+4. TX result known one period late:
+Check-before-load detects a failed frame only when the next reading arrives (500 ms later). There's no TX complete interrupt.
+
+5. Stack sizes are guessed:
+Every task gets 1 KB. Real usage hasn't been measured (Week 34), and overflow detection only checks at context switches.
+
+6. System clock is the HSI RC oscillator:
+Measured about 2 % slow (510 ms on the PC for each "500 ms"), so all MCU timing is only as accurate as an RC osciallator. HSE + PLL is a possible fix.
+
+7. Only TXB0 is used:
+One frame in flight at a time; the MCP2515's other two TX buffers and its TX priorities aren't used.
