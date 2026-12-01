@@ -33,6 +33,8 @@
 
 **Morning:**
 - Finished the Week 30 README.md.
+- Repeated and learned the theory about mutexes vs binary semaphores, priority inversion.
+- Learned about the Mars Pathfinder (1997) and its fascinating priority inversion history.
 
 **Evening:**
 
