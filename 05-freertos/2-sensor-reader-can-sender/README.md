@@ -1,6 +1,6 @@
 # FreeRTOS Sensor Reader + CAN sensor
 A FreeRTOS CAN sensor node: BMP280 readings are broadcast on CAN, and every event is logged over UART. The tasks talk to each other only through queues and semaphores. The only shared variables are single-writer and atomic-read drop counters.
-SensorTask every 500 ms initiates a BMP280 measurement. When the reading completes, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueIverWrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading is packed into a CAN frame and loaded into TXB0. Depending on the result (sent over CAN, error etc) an event is posted to logQueue. Depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the LoggerTask formats it into a 128-byte buffer and sends it over UART.
+SensorTask every 500 ms initiates a BMP280 measurement. When the reading completes, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueOverwrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading is packed into a CAN frame and loaded into TXB0. Depending on the result (sent over CAN, error etc) an event is posted to logQueue. Depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the LoggerTask formats it into a 128-byte buffer and sends it over UART.
 On a button press, StatusTask posts a status event to logQueue with the number of messages waiting in logQueue and the drop counters.
 It sits on top of the existing USART driver and newly created `osal_time.h` that declares `osal_get_ms()` and `osal_delay_ms()`. The FreeRTOS implementation `time_freertos.c` implements `osal_get_ms()` and `osal_delay_ms()` using `xTaskGetTickCount`/`vTaskDelay`.
 
@@ -42,14 +42,14 @@ reusable_drivers/
 │
 ├── osal/   # Operating System Abstraction Layer
 │    ├── osal_time.h     # Time function headers
-│    └── time_freertos.h      # FreeRTOS implementation of time functions
+│    └── time_freertos.c      # FreeRTOS implementation of time functions
 │
 ├── devices/bmp280      
 │    ├── bmp280.h        # Device handle, state machine enums, register map, and public API signatures
 │    └── bmp280.c     # BMP280 peripheral driver: state machine functions, calculation and compensation functions
-├── devices/mcp2515      
+├── devices/mcp2515
 │    ├── mcp2515.h        # SPI instructions, CAN register addresses, state enums, and public API signatures
-│    └── mcp2515.c       # MCP2515 peripheral driver:  transaction, ISR and util functions
+│    └── mcp2515.c       # MCP2515 peripheral driver: transaction, ISR and util functions
 │
 ├── periph/     # Portable peripheral drivers
 │    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
@@ -60,7 +60,7 @@ reusable_drivers/
 │    └── uart.h      # USART2 bit definitions, control macros, and function declarations
 └── utils/ring_buffer    
      ├── ring_buffer.c   # Ring buffer initialization and control functions
-     └── ring_buffer.h   # Ring buffer control struct and function 
+     └── ring_buffer.h   # Ring buffer control struct and function declarations
 ```
 
 ## Architecture Decisions
@@ -69,8 +69,14 @@ reusable_drivers/
 
 The PA0 button ISR gives a binary semaphore to StatusTask. The `EXTI0_IRQHandler` calls `xSemaphoreGiveFromISR`. Since the PA0 button has the NVIC priority of 5U, the NVIC priority rule (numerically >= `configMAX_SYSCALL_INTERRUPT_PRIORITY`) is satisfied.
 
+`configMAX_SYSCALL_INTERRUPT_PRIORITY 4 << (8 - configPRIO_BITS)`, where `configPRIO_BITS 4U`.
+`configMAX_SYSCALL_INTERRUPT_PRIORITY` = 4 << 4 = 0x40, `EXTI0` = 5 >= 4.
+
 * Binary semaphore: ISR only gives, StatusTask only takes:
-The signalling pattern: giving it back in the task would loop forever and starve the logger.
+If StatusTask gave the semaphore back, its next take would succeed immediately, so it would never block, and LoggerTask (priority 1) would starve.
+
+EXTI0 is the only ISR that calls the FreeRTOS API, since MCP2515 interrupts are disabled.
+USART TX ISR does not call any FreeRTOS API.
 
 2. LogQueue struct size:
 
@@ -94,11 +100,13 @@ Timestamp (tick) - uint32_t
 
 LogQueue sizeof = uint8_t + 5 * uint32_t = 1 + 5 * 4 = 1 + 20 = 21 bytes + 3 bytes of tail padding = 24 bytes.
 
+Tail padding because uint8_t is the last member of the struct.
+
 Text formatted only in LoggerTask.
 
 3. LogQueue length 6:
 
-LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more), so the queue only has to absorb short bursts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six formatted lines.
+LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more: 11 520 B/s / ~50 B per line = 230 lines/s against 2 events/s), so the queue only has to absorb short bursts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six typical formatted lines, about four worst-case lines.
 
 4. One owner per peripheral:
 
@@ -135,13 +143,22 @@ Drivers don't depend on the OS; one source for bare-metal and FreeRTOS.
 
 11. RC debounce:
 
-10 kOhms 1 % + 1 µF (τ = approx. 10.5 ms), external pull-up. One edge per press (measured: without RC - 25. With RC - 10. 25 -> 10). Designed for the worst-case corner.
+10 kOhms 1 % + 1 µF (τ =  10 ms), external pull-up. One edge per press. Designed for the worst-case corner (about 8-12 ms).
+
+Measured: 
+- 10 presses: 25 EXTI interrupts without RC, 10 with.
+
+PA0 input's Schmitt-trigger hysteresis is what turns the slow RC edge into a single clean edge.
 
 12. CAN frame: 
 
-ID 0x100, DLC 8: temp int16 (0.01 °C), pressure uint32 (Q24.8), seq uint8, 1 reserved byte.
-
 One TX buffer, temperature and pressure as one consistent snapshot, and a 1-byte alive counter as in real ECUs.
+
+The single-frame sensor layout (ID 0x100, DLC 8):
+- bytes 0-1  temperature int16, 0.01 degC, MSB first
+- bytes 2-5  pressure uint32, Q24.8 Pa, MSB first
+- byte  6    sequence counter uint8 (wraps 255 -> 0)
+- byte  7    reserved (expected 0)
 
 13. MCP2515 interrupts disabled:
 
@@ -149,7 +166,7 @@ TX-only with polling; the RX task deferred for the later projects.
 
 14. CAN check-before-load, no TX interrupts:
 
-TXREQ still set at the next reading = failure; no extra timer or IRQ.
+There are 5 possible attempts of TXREQ reading. If the TXREQ is set, there is an abortion attempt by clearing TXREQ, and then blocking for 2 ms before the new `read_status` request. If after the 5th time the TXREQ is not cleared, the SPI link is dead or something else happened. The `CAN_TX_DEAD` is unrecoverable without powering the board off and back on.
 
 15. SensorTask `xTaskDelayUntil` with a 500 ms period; resync on overrun:
 
@@ -173,13 +190,22 @@ It's assigned where the data is created, so downstream losses become visible gap
 | M | 3 | wakes while H is blocked, works ~200 ms, never touches the lock |
 | H | 4 | takes the lock, measures how long it waited, logs it |
 
-## Priority inversion test results
+L's busy-work ends after 50 ms of elapsed ticks, including time preempted.
+
+18. SensorTask advances the BMP280 state machine itself, blocking between steps:
+
+The I2C transfers complete in the EV/ER ISRs. SensorTask only advances the state machine: it calls `I2C_Process()` and `BMP280_Process()` in an inner loop with a 2 ms `xTaskDelayUntil` between steps, until the result is READY or FAILED. While it blocks, lower-priority tasks run, so a forced-mode measurement (about 6-8 ms) costs a few short wakeups at priority 4 instead of several milliseconds of busy CPU. The same loop runs once at startup for the chip ID and calibration reads. If init fails, every period posts `EVT_SENSOR_READ_FAIL` and no frame is sent.
+
+2 ms is short compared with the measurement time, so the reading is late by at most one sub-period (about 2 ms), and it costs only 3-4 wakeups per reading.
+
+
+## Test results
 
 1. Binary semaphore:
 
 | t (ms) | Running | Why |
 | ------ | ------- | --- |
-| 0 | L | takes the lock. stats its loop |
+| 0 | L | takes the lock. starts its loop |
 | 10 | H -> blocks -> L | the lock is held; no owner known, so no inheritance |
 | 20 | M | M (3) > L (2), and M doesn't need the lock |
 | 220 | L | M blocks; L's elapsed time is long past 50 -> exits the loop at once, gives |
@@ -217,7 +243,7 @@ Both ground rails of the breadboard B are also connected to the ground rails of 
 The TXS0108E level shifter is sitting on the breadboard B straddling the separation channel. The MCP2515 module sits off-board (male pins, not breadboard-mounted) as well as the CANable USB to CAN debugger-analyzer. 
 
 **Breadboard A:**
-Rail split: right rails = 3.3V, left rails = 5V.
+Rail split: right rails = 3.3V, left rails = 5V (comes from 5V pin).
 
 BMP280 sits directly behind Black Pill. Its pins face 3.3V power rail.
 
@@ -242,7 +268,7 @@ The PA0-terminal 1 row also has a RC filter for debouncing:
 - The shorter (with the stripe) leg of the capacitor shares the row with a GND wire (black wire).
 
 RC debounce: τ ≥ 5 ms. The RC filter works if the capacitor can't recharge to the input-high threshold during a bounce gap. The contact bounces for some time after a press or release. If τ is comparable to or longer than the bounce period, the voltage stays far from the threshold until the bouncing has stopped, so you get one edge. 
-Small tactile switches typically bounce for roughly 1-5 ms, so I chose the higher end.
+Small tactile switches typically bounce for roughly 1-5 ms, so I chose the higher end as the minimum value. 
 
 A press reads 0, since the 10 kOhm resistor is a pull-up.
 
@@ -283,7 +309,7 @@ CAN terminates at both ends: MCP2515 shorted J1 and the CANable termination swit
 The CANable GND is connected to the common ground rail (GND) (black wire).
 The CANable CAN_H and CAN_L are connected to the MCP2515 CAN_H and CAN_L respectively. The CAN_H wire is yellow, the CAN_L wire is green.
 
-# How to run
+## How to run
 
 Clone the repository, navigate to the project directory, and execute the toolchain commands:
 
@@ -295,7 +321,7 @@ make all
 # Flash the binary to the microcontroller using ST-LINK
 make flash
 
-# Check if the CANable is seen by the Linux
+# Check if the CANable is seen by Linux
 ip link show type can
 
 # Configure and activate a CAN interface with the name can0 
@@ -345,32 +371,32 @@ minicom -D /dev/ttyUSB0 -b 115200
 Expected output of minicom:
 ```bash
 CAN TX ok, seq = 0, temp = 2436, press = 26330712                               
-CAN TX ok, seq = 4, temp = 2437, press = 26330933                               
-CAN TX ok, seq = 8, temp = 2438, press = 26332066                               
-CAN TX ok, seq = 12, temp = 2438, press = 26332288                              
-CAN TX ok, seq = 16, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 20, temp = 2436, press = 26333471                              
-CAN TX ok, seq = 24, temp = 2436, press = 26331171                              
-CAN TX ok, seq = 28, temp = 2436, press = 26333471                              
+CAN TX ok, seq = 1, temp = 2437, press = 26330933                               
+CAN TX ok, seq = 2, temp = 2438, press = 26332066                               
+CAN TX ok, seq = 3, temp = 2438, press = 26332288                              
+CAN TX ok, seq = 4, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 5, temp = 2436, press = 26333471                              
+CAN TX ok, seq = 6, temp = 2436, press = 26331171                              
+CAN TX ok, seq = 7, temp = 2436, press = 26333471                              
 logQ wait = 0, sensorTask drops = 0, CanTxTask drops = 0, UART TX drops = 0     
-CAN TX ok, seq = 32, temp = 2436, press = 26330712                              
-CAN TX ok, seq = 36, temp = 2437, press = 26331155                              
-CAN TX ok, seq = 40, temp = 2437, press = 26329775                              
-CAN TX ok, seq = 44, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 48, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 52, temp = 2438, press = 26332288                              
-CAN TX ok, seq = 56, temp = 2438, press = 26330687                              
-CAN TX ok, seq = 60, temp = 2439, press = 26332510                              
-CAN TX ok, seq = 64, temp = 2438, press = 26332288
+CAN TX ok, seq = 8, temp = 2436, press = 26330712                              
+CAN TX ok, seq = 9, temp = 2437, press = 26331155                              
+CAN TX ok, seq = 10, temp = 2437, press = 26329775                              
+CAN TX ok, seq = 11, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 12, temp = 2438, press = 26330908                              
+CAN TX ok, seq = 13, temp = 2438, press = 26332288                              
+CAN TX ok, seq = 14, temp = 2438, press = 26330687                              
+CAN TX ok, seq = 15, temp = 2439, press = 26332510                              
+CAN TX ok, seq = 16, temp = 2438, press = 26332288
 ```
 
 ## Known Limitations
 
 1. No CAN receive path:
-The node only transmits RX, the MCP2515 RX interrupt and the ERRIF fix (clear it unconditionally) are planned for Week 31/32.
+The node only transmits; CAN RX is not implemented. The MCP2515 RX interrupt and the ERRIF fix (clear it unconditionally) are planned for later.
 
 2. No watchdog:
-A task that hangs, or a peripheral wait without a timeout isn't detected or recovered. In this project there has already been the missing `spi_init`: the whole system went silect. The task watchdog is a later week.
+A task that hangs, or a peripheral wait without a timeout isn't detected or recovered. In this project there has already been the missing `spi_init`: the whole system went silent. The task watchdog is a futura future enhancement.
 
 3. No end-to-end protection in the frame:
 There is a seq counter but no CRC. Byte 7 is reserved for a CRC-8 that isn't implemented yet.
@@ -379,10 +405,10 @@ There is a seq counter but no CRC. Byte 7 is reserved for a CRC-8 that isn't imp
 Check-before-load detects a failed frame only when the next reading arrives (500 ms later). There's no TX complete interrupt.
 
 5. Stack sizes are guessed:
-Every task gets 1 KB. Real usage hasn't been measured (Week 34), and overflow detection only checks at context switches.
+Every task gets 1 KB. Real usage hasn't been measured, and overflow detection only checks at context switches.
 
 6. System clock is the HSI RC oscillator:
-Measured about 2 % slow (510 ms on the PC for each "500 ms"), so all MCU timing is only as accurate as an RC osciallator. HSE + PLL is a possible fix.
+Measured about 2 % slow (510 ms on the PC for each "500 ms"), so all MCU timing is only as accurate as an RC oscillator. HSE + PLL is a possible fix.
 
 7. Only TXB0 is used:
 One frame in flight at a time; the MCP2515's other two TX buffers and its TX priorities aren't used.
