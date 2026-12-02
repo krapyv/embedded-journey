@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-02
+
+**Morning:**
+- Learned the theory for the Week 31: mutexes, event groups, shared resource protection, deadlock detection.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-01
 
 **Morning:**
