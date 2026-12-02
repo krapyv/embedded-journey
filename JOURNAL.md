@@ -35,6 +35,7 @@
 - Learned the theory for the Week 31: mutexes, event groups, shared resource protection, deadlock detection.
 
 **Evening:**
+- Started deriving the Stage 0: design (theory questions etc).
 
 **Problems encountered:**
 - (None today) etc
