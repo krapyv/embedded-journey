@@ -33,6 +33,7 @@
 
 **Morning:**
 - Finished the Stage 0: the design is done.
+- Started the Stage 1: show the race. Removed the logger parts from the project.
 
 **Evening:**
 
