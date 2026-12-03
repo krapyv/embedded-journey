@@ -36,6 +36,7 @@
 - Started the Stage 1: show the race. Removed the logger parts from the project.
 
 **Evening:**
+- Continued implementing the Stage 1: fixing the buffers and UART.
 
 **Problems encountered:**
 - (None today) etc

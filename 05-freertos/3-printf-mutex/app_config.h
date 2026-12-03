@@ -3,21 +3,10 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-
-// compilation modes
-#define NORMAL_MODE 0U
-#define PRIORITY_INVERSION_TEST 1U
-
-#define COMPILATION_MODE NORMAL_MODE
-
 /* UART2 CONFIGURATION */
 
 // select active mode for the project
-#define TARGET_UART_MODE UART_MODE_TX_ISR
-
-// logger queue
-#define LOGGER_QUEUE_LENGTH 6U
-#define LOGGER_QUEUE_ITEM_SIZE sizeof(LogEvent_t)
+#define TARGET_UART_MODE UART_MODE_TX_ONLY
 
 // sensor queue
 #define SENSOR_QUEUE_LENGTH 1U
@@ -27,21 +16,12 @@
 
 #define UART_TX_BUFFER_SIZE 512U
 
-#define PRIORITY_LOGGER_TASK 1U
+#define PRIORITY_LOW_PRIORITY_TASK 1U
 
-#if (COMPILATION_MODE == NORMAL_MODE)
 // priorities
 #define PRIORITY_SENSOR_TASK 4U
 #define PRIORITY_CAN_TX_TASK 3U
 #define PRIORITY_STATUS_TASK 2U
-#endif
-
-#if (COMPILATION_MODE == PRIORITY_INVERSION_TEST)
-#define PRIORITY_H_TASK 4U
-#define PRIORITY_M_TASK 3U
-#define PRIORITY_L_TASK 2U
-#endif
-
 // must be >= configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY
 #define BUTTON_IRQ_PRIORITY 5U
 

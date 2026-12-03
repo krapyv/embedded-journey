@@ -21,26 +21,7 @@ volatile uint8_t can_intf_stuck = 0;
 
 static QueueHandle_t sensorQueue;
 
-// drop counters
-static uint32_t canTxTask_drop_counter = 0;
-static uint32_t sensor_log_drop_counter = 0;
-
 char *volatile vAppSOH_TaskName;
-
-/* static logger queue */
-// used to hold the queue's data structure
-static StaticQueue_t xLoggerStaticQueue;
-
-// the array to use as the queue's storage area
-// at least queue_length * item_size -> logStorage = 6 * 24 = 144
-static uint8_t ucLoggerQueueStorageArea[LOGGER_QUEUE_LENGTH * LOGGER_QUEUE_ITEM_SIZE];
-
-/* logger task */
-// structure that will hold the TCB of the task
-static StaticTask_t xLoggerTaskBuffer;
-
-// buffer that the task will use as its stack
-static StackType_t xLoggerStack[STACK_TASK_DEPTH];
 
 /* static sensor queue */
 static StaticQueue_t xSensorStaticQueue;
@@ -63,24 +44,15 @@ static StackType_t xCanTxStack[STACK_TASK_DEPTH];
 static StaticTask_t xStatusTaskBuffer;
 static StackType_t xStatusStack[STACK_TASK_DEPTH];
 
+static StaticTask_t xLowPriorityTaskBuffer;
+static StackType_t xLowPriorityStack[STACK_TASK_DEPTH];
+
 // button semaphore
 static SemaphoreHandle_t xButtonSemaphore;
 static StaticSemaphore_t xButtonSemaphoreBuffer;
 
 volatile uint32_t failed_gives_counter = 0;
 volatile uint32_t exti0_counter = 0;
-
-static LogEvent_t task_ConfigureLog(uint8_t event_id, uint32_t arg0, uint32_t arg1, uint32_t arg2, uint32_t arg3, uint32_t tick)
-{
-    LogEvent_t log = {.event_id = event_id,
-                      .arg0 = arg0,
-                      .arg1 = arg1,
-                      .arg2 = arg2,
-                      .arg3 = arg3,
-                      .tick = tick};
-
-    return log;
-}
 
 void vCanTxTask(void *pvParameters)
 {
@@ -92,7 +64,6 @@ void vCanTxTask(void *pvParameters)
     SensorReading_t prev_reading;
     bool frame_is_pending = false;
     uint8_t read_status = 0;
-    LogEvent_t entry;
 
     bool isConfigurationFailed = false;
     bool isLinkDead = false;
@@ -119,8 +90,8 @@ void vCanTxTask(void *pvParameters)
 
             if (isConfigurationFailed)
             {
-                entry = task_ConfigureLog((uint8_t)EVT_CAN_CONFIG_FAIL, current_reading.seq, 0, 0, 0, xTaskGetTickCount());
-                len = snprintf(buffer, sizeof(buffer), "CAN TX config fail, seq = %lu\r\n", entry.arg0);
+                len = snprintf(buffer, sizeof(buffer), "CAN TX config fail, seq = %lu\r\n", current_reading.seq);
+                usart2_write_string(buffer, (uint16_t)len);
             }
             else
             {
@@ -158,8 +129,8 @@ void vCanTxTask(void *pvParameters)
 
                                 if (!abort_requested)
                                 {
-                                    entry = task_ConfigureLog((uint8_t)EVT_CAN_TX_ERROR, eflg_val, prev_reading.seq, 0, 0, xTaskGetTickCount());
-                                    len = snprintf(buffer, sizeof(buffer), "CAN TX error, EFLG = 0x%02lX, seq = %lu\r\n", entry.arg0, entry.arg1);
+                                    len = snprintf(buffer, sizeof(buffer), "CAN TX error, EFLG = 0x%02lX, seq = %lu\r\n", eflg_val, prev_reading.seq);
+                                    usart2_write_string(buffer, (uint16_t)len);
                                 }
 
                                 abort_requested = true;
@@ -174,8 +145,8 @@ void vCanTxTask(void *pvParameters)
                                 {
 
                                     // tick - when the success was confirmed
-                                    entry = task_ConfigureLog((uint8_t)EVT_CAN_TX_OK, prev_reading.seq, (uint32_t)prev_reading.temp, prev_reading.press, 0, xTaskGetTickCount());
-                                    len = snprintf(buffer, sizeof(buffer), "CAN TX ok, seq = %lu, temp = %ld, press = %lu\r\n", entry.arg0, (int32_t)entry.arg1, entry.arg2);
+                                    len = snprintf(buffer, sizeof(buffer), "CAN TX ok, seq = %lu, temp = %ld, press = %lu\r\n", prev_reading.seq, (uint32_t)prev_reading.temp, prev_reading.press);
+                                    usart2_write_string(buffer, (uint16_t)len);
                                 }
                                 abort_requested = false;
                                 // if TXREQ of TXB0 is not set, break the loop
@@ -236,8 +207,8 @@ void vCanTxTask(void *pvParameters)
                 }
                 else
                 {
-                    entry = task_ConfigureLog((uint8_t)EVT_CAN_TX_DEAD, current_reading.seq, 0, 0, 0, xTaskGetTickCount());
-                    len = snprintf(buffer, sizeof(buffer), "CAN TX dead, seq = %lu\r\n", entry.arg0);
+                    len = snprintf(buffer, sizeof(buffer), "CAN TX dead, seq = %lu\r\n", current_reading.seq);
+                    usart2_write_string(buffer, (uint16_t)len);
                 }
             }
         }
@@ -252,8 +223,6 @@ void vSensorTask(void *pvParameters)
     const TickType_t xSubPeriod = pdMS_TO_TICKS(2);
 
     BMP280_ProcessState_t process_res;
-
-    LogEvent_t entry;
 
     uint8_t isInitFailed = 0;
 
@@ -315,8 +284,8 @@ void vSensorTask(void *pvParameters)
 
         if (process_res == BMP280_PROCESS_FAILED)
         {
-            entry = task_ConfigureLog((uint8_t)EVT_SENSOR_READ_FAIL, (uint32_t)hbmp.last_error_code, 0, 0, 0, xTaskGetTickCount());
-            len = snprintf(buffer, sizeof(buffer), "BMP280 read failed, err = %lu\r\n", entry.arg0);
+            len = snprintf(buffer, sizeof(buffer), "BMP280 read failed, err = %lu\r\n", (uint32_t)hbmp.last_error_code);
+            usart2_write_string(buffer, (uint16_t)len);
         }
         else
         {
@@ -343,21 +312,37 @@ void vSensorTask(void *pvParameters)
 void vStatusTask(void *pvParameters)
 {
     (void)pvParameters;
-    LogEvent_t entry;
     char buffer[128];
     int len;
-    (void)len;
+
     for (;;)
     {
         // the task waits for a button signal
         if (xSemaphoreTake(xButtonSemaphore, portMAX_DELAY) == pdTRUE)
         {
-            entry = task_ConfigureLog((uint8_t)EVT_BUTTON_STATUS, sensor_log_drop_counter, canTxTask_drop_counter, 0, usart2_get_drop_counter(), xTaskGetTickCount());
+            len = snprintf(buffer, sizeof(buffer), "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\r\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
 
-            len = snprintf(buffer, sizeof(buffer), "sensorTask drops = %lu, CanTxTask drops = %lu, UART TX drops = %lu\r\n", entry.arg0, entry.arg1, entry.arg2);
+            usart2_write_string(buffer, (uint16_t)len);
 
             // for signalling, one side only gives (the ISR), the other side only takes (the task)
         }
+    }
+}
+
+void vLowPriorityTask(void *pvParameters)
+{
+    (void)pvParameters;
+    char buffer[128];
+    int len;
+    uint32_t counter = 0;
+
+    for (;;)
+    {
+        len = snprintf(buffer, sizeof(buffer), "%lu-----------------------------------------------------------------------------------------------\r\n", counter);
+
+        usart2_write_string(buffer, (uint16_t)len);
+
+        counter++;
     }
 }
 
@@ -472,6 +457,10 @@ int main(void)
 
     TaskHandle_t xStatusHandle = xTaskCreateStatic(vStatusTask, "STATUS_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_STATUS_TASK, xStatusStack, &xStatusTaskBuffer);
     configASSERT(xStatusHandle);
+
+    // TODO: remove after Stage 3
+    TaskHandle_t xLowPriorityHandle = xTaskCreateStatic(vLowPriorityTask, "LOW_PRIORITY_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_LOW_PRIORITY_TASK, xLowPriorityStack, &xLowPriorityTaskBuffer);
+    configASSERT(xLowPriorityHandle);
 
     // before calling button_init() create the semaphore
     xButtonSemaphore = xSemaphoreCreateBinaryStatic(&xButtonSemaphoreBuffer);
