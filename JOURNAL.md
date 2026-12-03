@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-03
+
+**Morning:**
+- Finished the Stage 0: the design is done.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-02
 
 **Morning:**
