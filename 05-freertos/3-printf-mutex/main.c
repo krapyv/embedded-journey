@@ -1,5 +1,4 @@
 #include "FreeRTOS.h"
-#include "log_event.h"
 #include "sensor_reading.h"
 #include "app_config.h"
 #include "uart.h"
@@ -73,7 +72,6 @@ void vCanTxTask(void *pvParameters)
 
     char buffer[128];
     int len;
-    (void)len;
 
     if (configure_res == MCP_CONFIGURE_ERROR)
     {
@@ -90,8 +88,17 @@ void vCanTxTask(void *pvParameters)
 
             if (isConfigurationFailed)
             {
-                len = snprintf(buffer, sizeof(buffer), "CAN TX config fail, seq = %lu\r\n", current_reading.seq);
-                usart2_write_string(buffer, (uint16_t)len);
+                len = snprintf(buffer, sizeof(buffer), "CAN TX config fail, seq = %lu\n", current_reading.seq);
+
+                if (len < 0)
+                {
+                    len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+                }
+                if (len >= (int)sizeof(buffer))
+                {
+                    len = sizeof(buffer) - 1; // 128 - 1
+                }
+                usart2_write_string(buffer, len);
             }
             else
             {
@@ -129,8 +136,17 @@ void vCanTxTask(void *pvParameters)
 
                                 if (!abort_requested)
                                 {
-                                    len = snprintf(buffer, sizeof(buffer), "CAN TX error, EFLG = 0x%02lX, seq = %lu\r\n", eflg_val, prev_reading.seq);
-                                    usart2_write_string(buffer, (uint16_t)len);
+                                    len = snprintf(buffer, sizeof(buffer), "CAN TX error, EFLG = 0x%02X, seq = %lu\n", (unsigned int)eflg_val, prev_reading.seq);
+
+                                    if (len < 0)
+                                    {
+                                        len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+                                    }
+                                    if (len >= (int)sizeof(buffer))
+                                    {
+                                        len = sizeof(buffer) - 1; // 128 - 1
+                                    }
+                                    usart2_write_string(buffer, len);
                                 }
 
                                 abort_requested = true;
@@ -145,8 +161,17 @@ void vCanTxTask(void *pvParameters)
                                 {
 
                                     // tick - when the success was confirmed
-                                    len = snprintf(buffer, sizeof(buffer), "CAN TX ok, seq = %lu, temp = %ld, press = %lu\r\n", prev_reading.seq, (uint32_t)prev_reading.temp, prev_reading.press);
-                                    usart2_write_string(buffer, (uint16_t)len);
+                                    len = snprintf(buffer, sizeof(buffer), "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
+
+                                    if (len < 0)
+                                    {
+                                        len = snprintf(buffer, sizeof(buffer), "ERROR!\n");
+                                    }
+                                    if (len >= (int)sizeof(buffer))
+                                    {
+                                        len = sizeof(buffer) - 1; // 128 - 1
+                                    }
+                                    usart2_write_string(buffer, len);
                                 }
                                 abort_requested = false;
                                 // if TXREQ of TXB0 is not set, break the loop
@@ -207,8 +232,16 @@ void vCanTxTask(void *pvParameters)
                 }
                 else
                 {
-                    len = snprintf(buffer, sizeof(buffer), "CAN TX dead, seq = %lu\r\n", current_reading.seq);
-                    usart2_write_string(buffer, (uint16_t)len);
+                    len = snprintf(buffer, sizeof(buffer), "CAN TX dead, seq = %lu\n", current_reading.seq);
+                    if (len < 0)
+                    {
+                        len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+                    }
+                    if (len >= (int)sizeof(buffer))
+                    {
+                        len = sizeof(buffer) - 1; // 128 - 1
+                    }
+                    usart2_write_string(buffer, len);
                 }
             }
         }
@@ -252,7 +285,6 @@ void vSensorTask(void *pvParameters)
 
     char buffer[128];
     int len;
-    (void)len;
 
     // the loop that defines the task behavior
     for (;;)
@@ -284,8 +316,16 @@ void vSensorTask(void *pvParameters)
 
         if (process_res == BMP280_PROCESS_FAILED)
         {
-            len = snprintf(buffer, sizeof(buffer), "BMP280 read failed, err = %lu\r\n", (uint32_t)hbmp.last_error_code);
-            usart2_write_string(buffer, (uint16_t)len);
+            len = snprintf(buffer, sizeof(buffer), "BMP280 read failed, err = %lu\n", (uint32_t)hbmp.last_error_code);
+            if (len < 0)
+            {
+                len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+            }
+            if (len >= (int)sizeof(buffer))
+            {
+                len = sizeof(buffer) - 1; // 128 - 1
+            }
+            usart2_write_string(buffer, len);
         }
         else
         {
@@ -320,9 +360,16 @@ void vStatusTask(void *pvParameters)
         // the task waits for a button signal
         if (xSemaphoreTake(xButtonSemaphore, portMAX_DELAY) == pdTRUE)
         {
-            len = snprintf(buffer, sizeof(buffer), "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\r\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
-
-            usart2_write_string(buffer, (uint16_t)len);
+            len = snprintf(buffer, sizeof(buffer), "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
+            if (len < 0)
+            {
+                len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+            }
+            if (len >= (int)sizeof(buffer))
+            {
+                len = sizeof(buffer) - 1; // 128 - 1
+            }
+            usart2_write_string(buffer, len);
 
             // for signalling, one side only gives (the ISR), the other side only takes (the task)
         }
@@ -338,9 +385,16 @@ void vLowPriorityTask(void *pvParameters)
 
     for (;;)
     {
-        len = snprintf(buffer, sizeof(buffer), "%lu-----------------------------------------------------------------------------------------------\r\n", counter);
-
-        usart2_write_string(buffer, (uint16_t)len);
+        len = snprintf(buffer, sizeof(buffer), "%lu-----------------------------------------------------------------------------------------------\n", counter);
+        if (len < 0)
+        {
+            len = snprintf(buffer, sizeof(buffer), "ERROR!\r\n");
+        }
+        if (len >= (int)sizeof(buffer))
+        {
+            len = sizeof(buffer) - 1; // 128 - 1
+        }
+        usart2_write_string(buffer, len);
 
         counter++;
     }

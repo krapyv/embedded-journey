@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-04
+
+**Morning:**
+- Tested the breadboard with the multimeter.
+- Finished the Stage 1 and tested it.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-03
 
 **Morning:**
