@@ -12,7 +12,7 @@ typedef enum
     LOG_ID_COUNT
 } Log_ID;
 
-#define LOG_PRINTF_TAKE_TIMEOUT_MS 1U
+#define LOG_PRINTF_TAKE_TIMEOUT_MS 55U
 
 void log_init(void);
 __attribute__((format(printf, 2, 3))) void log_printf(uint8_t id, const char *fmt, ...);
