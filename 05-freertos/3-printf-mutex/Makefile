@@ -15,7 +15,7 @@ CFLAGS = -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard -nostartfile
 LDFLAGS = -T stm32f411.ld
 
 # Project files (CHANGE THIS FOR EACH PROJECT)
-SRC = startup_stm32f411ceux.s ${DRIVERS}/periph/uart/uart.c ${DRIVERS}/devices/mcp2515/mcp2515.c ${DRIVERS}/devices/bmp280/bmp280.c ${DRIVERS}/periph/spi/spi.c ${DRIVERS}/periph/i2c/i2c.c ${DRIVERS}/periph/uart/ring_buffer/ring_buffer.c ${DRIVERS}/osal/time_freertos.c ${FREERTOS}/tasks.c ${FREERTOS}/list.c ${FREERTOS}/queue.c ${FREERTOS}/portable/GCC/ARM_CM4F/port.c main.c
+SRC = startup_stm32f411ceux.s ${DRIVERS}/periph/uart/uart.c ${DRIVERS}/devices/mcp2515/mcp2515.c ${DRIVERS}/devices/bmp280/bmp280.c ${DRIVERS}/periph/spi/spi.c ${DRIVERS}/periph/i2c/i2c.c ${DRIVERS}/periph/uart/ring_buffer/ring_buffer.c ${DRIVERS}/osal/time_freertos.c ${FREERTOS}/tasks.c ${FREERTOS}/list.c ${FREERTOS}/queue.c ${FREERTOS}/portable/GCC/ARM_CM4F/port.c log.c main.c
 ELF = program.elf
 BIN = program.bin
 

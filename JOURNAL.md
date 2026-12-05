@@ -33,6 +33,7 @@
 
 **Morning:**
 - Derived the Stage 2: `log_printf()`.
+- Implemented the Stage 2. Testing is next.
 
 **Evening:**
 
