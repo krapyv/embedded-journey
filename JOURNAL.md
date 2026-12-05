@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-05
+
+**Morning:**
+- Derived the Stage 2: `log_printf()`.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-04
 
 **Morning:**
