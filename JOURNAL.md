@@ -39,6 +39,7 @@
 - Tested the Stage 2.
 
 **Evening:**
+- Finished the Stage 3: measure the worst case wait - CAN TX and low-priority inside the `log_printf()`.
 
 **Problems encountered:**
 - (None today) etc

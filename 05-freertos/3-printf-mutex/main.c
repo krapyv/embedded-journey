@@ -1,3 +1,4 @@
+#include "core_cm4.h"
 #include "FreeRTOS.h"
 #include "sensor_reading.h"
 #include "app_config.h"
@@ -395,6 +396,16 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask,
 
 int main(void)
 {
+    SCB->CPACR = (0xFU << 20U);
+
+    __DSB();
+    __ISB();
+
+    // globally enable the DWT features
+    DCB->DEMCR |= (1UL << 24U);
+    // enable CYCNT
+    DWT->CTRL |= (1UL << 0U);
+
     usart2_init();
 
     // BMP280

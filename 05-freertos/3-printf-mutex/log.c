@@ -1,3 +1,4 @@
+#include "core_cm4.h"
 #include "FreeRTOS.h"
 #include "FreeRTOSConfig.h"
 #include "semphr.h"
@@ -14,6 +15,9 @@ static StaticSemaphore_t xLogPrintfSemaphoreBuffer;
 
 static char buffer[128];
 
+static uint32_t measured_mutex_wait_max = 0;
+static uint32_t measured_mutex_wait_min = UINT32_MAX;
+
 void log_init(void)
 {
     xLogPrintfSemaphoreHandle = xSemaphoreCreateMutexStatic(&xLogPrintfSemaphoreBuffer);
@@ -24,13 +28,30 @@ void log_printf(uint8_t id, const char *fmt, ...)
 {
     configASSERT(id < LOG_ID_COUNT);
 
-    if (xSemaphoreTake(xLogPrintfSemaphoreHandle, pdMS_TO_TICKS(LOG_PRINTF_TAKE_TIMEOUT_MS)) == pdTRUE)
+    uint32_t start = DWT->CYCCNT;
+    BaseType_t take_result = xSemaphoreTake(xLogPrintfSemaphoreHandle, pdMS_TO_TICKS(LOG_PRINTF_TAKE_TIMEOUT_MS));
+    uint32_t end = DWT->CYCCNT;
+    if (take_result == pdTRUE)
     {
         va_list args; // declare the list
 
         va_start(args, fmt);
         int len = vsnprintf(buffer, sizeof(buffer), fmt, args);
         va_end(args);
+
+        if (id == LOG_CAN_TX_ID)
+        {
+            uint32_t result = end - start;
+
+            if (measured_mutex_wait_max < result)
+            {
+                measured_mutex_wait_max = result;
+            }
+            if (result < measured_mutex_wait_min)
+            {
+                measured_mutex_wait_min = result;
+            }
+        }
 
         if (len >= (int)sizeof(buffer))
         {
