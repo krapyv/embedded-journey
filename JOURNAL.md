@@ -38,6 +38,7 @@
 - Finished the Stage 4: detect step and the fix.
 
 **Evening:**
+- Found the topic and screenshots to the linkedin post.
 
 **Problems encountered:**
 - (None today) etc
