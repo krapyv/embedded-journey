@@ -45,15 +45,20 @@ static StackType_t xCanTxStack[STACK_TASK_DEPTH];
 static StaticTask_t xStatusTaskBuffer;
 static StackType_t xStatusStack[STACK_TASK_DEPTH];
 
-static StaticTask_t xLowPriorityTaskBuffer;
-static StackType_t xLowPriorityStack[STACK_TASK_DEPTH];
-
 // button semaphore
 static SemaphoreHandle_t xButtonSemaphore;
 static StaticSemaphore_t xButtonSemaphoreBuffer;
 
+// SPI mutex
+static SemaphoreHandle_t xSPISemaphoreHandle;
+static StaticSemaphore_t xSPISemaphoreBuffer;
+
 volatile uint32_t failed_gives_counter = 0;
 volatile uint32_t exti0_counter = 0;
+
+TaskHandle_t xStatusHandle;
+
+static uint32_t spi_timeout_counter = 0;
 
 void vCanTxTask(void *pvParameters)
 {
@@ -71,6 +76,8 @@ void vCanTxTask(void *pvParameters)
     bool abort_requested = false;
 
     MCP_Configure_t configure_res = mcp2515_configure(CAN_CNF1, CAN_CNF2, CAN_CNF3);
+
+    BaseType_t spi_give_result;
 
     if (configure_res == MCP_CONFIGURE_ERROR)
     {
@@ -97,59 +104,79 @@ void vCanTxTask(void *pvParameters)
                     uint8_t read_status_counter = 0;
                     for (;;)
                     {
-                        // read status: bit 0 - RX0IF, 1 - RX1IF, 2 - TXREQ TXB0, 3 - TX0IF, 4 - TXREQ TXB1, 5 - TX1IF, 6 - TXREQ TXB2, 7 - TX2IF
-                        mcp2515_read_status(&read_status, 1U);
-                        read_status_counter++;
-
-                        // try max 5 times
-                        // if no, the SPI link died and something else has happened
-                        if (read_status_counter < 5)
+                        if (xSemaphoreTake(xSPISemaphoreHandle, 200) == pdTRUE)
                         {
 
-                            // isolate the TXREQ TXB0
-                            // if TXREQ TXB0 is set - abort, wait <= 2ms (blocking), log TX_ERROR with EFLG and the previous seq
-                            if (read_status & (1U << 2U))
+                            // read status: bit 0 - RX0IF, 1 - RX1IF, 2 - TXREQ TXB0, 3 - TX0IF, 4 - TXREQ TXB1, 5 - TX1IF, 6 - TXREQ TXB2, 7 - TX2IF
+                            mcp2515_read_status(&read_status, 1U);
+                            read_status_counter++;
+
+                            // try max 5 times
+                            // if no, the SPI link died and something else has happened
+                            if (read_status_counter < 5)
                             {
-                                // abort the frame means clear TXREQ
-                                // TXBnCTRL: TXREQ bit 3
-                                // mask: 0000 1000 = 2^3 = 0x8 - only the bit 3 changes
-                                // data byte: 0000 0000 = 0x0 - the bit 3 changes to 0
-                                mcp2515_bit_modify(TXB0CTRL, 0x8, 0x0);
 
-                                // blocking
-                                vTaskDelay(xAbortPeriod);
-
-                                uint8_t eflg_val = 0;
-
-                                mcp2515_read(EFLG, &eflg_val, 1U);
-
-                                if (!abort_requested)
+                                // isolate the TXREQ TXB0
+                                // if TXREQ TXB0 is set - abort, wait <= 2ms (blocking), log TX_ERROR with EFLG and the previous seq
+                                if (read_status & (1U << 2U))
                                 {
-                                    log_printf((uint8_t)LOG_CAN_TX_ID, "CAN TX error, EFLG = 0x%02X, seq = %lu\n", (unsigned int)eflg_val, prev_reading.seq);
+                                    // abort the frame means clear TXREQ
+                                    // TXBnCTRL: TXREQ bit 3
+                                    // mask: 0000 1000 = 2^3 = 0x8 - only the bit 3 changes
+                                    // data byte: 0000 0000 = 0x0 - the bit 3 changes to 0
+                                    mcp2515_bit_modify(TXB0CTRL, 0x8, 0x0);
+
+                                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                    configASSERT(spi_give_result);
+
+                                    // blocking
+                                    vTaskDelay(xAbortPeriod);
+
+                                    if (xSemaphoreTake(xSPISemaphoreHandle, portMAX_DELAY) == pdTRUE)
+                                    {
+                                        uint8_t eflg_val = 0;
+
+                                        mcp2515_read(EFLG, &eflg_val, 1U);
+
+                                        if (!abort_requested)
+                                        {
+                                            log_printf((uint8_t)LOG_CAN_TX_ID, "CAN TX error, EFLG = 0x%02X, seq = %lu\n", (unsigned int)eflg_val, prev_reading.seq);
+                                        }
+
+                                        abort_requested = true;
+                                        // if the TXREQ is still set, then block for another 2 ms and read the status again
+
+                                        spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                        configASSERT(spi_give_result);
+                                    }
+                                    vTaskDelay(xAbortPeriod);
                                 }
+                                else
+                                {
+                                    // the abort_requested != 1 - no abort was needed, so the previous frame was sent
+                                    if (!abort_requested)
+                                    {
+                                        log_printf((uint8_t)LOG_CAN_TX_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
+                                    }
+                                    abort_requested = false;
 
-                                abort_requested = true;
-                                // if the TXREQ is still set, then block for another 2 ms and read the status again
+                                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                    configASSERT(spi_give_result);
 
-                                vTaskDelay(xAbortPeriod);
+                                    // if TXREQ of TXB0 is not set, break the loop
+                                    break;
+                                }
                             }
                             else
                             {
-                                // the abort_requested != 1 - no abort was needed, so the previous frame was sent
-                                if (!abort_requested)
-                                {
-                                    log_printf((uint8_t)LOG_CAN_TX_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
-                                }
+                                isLinkDead = true;
                                 abort_requested = false;
-                                // if TXREQ of TXB0 is not set, break the loop
+
+                                spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                configASSERT(spi_give_result);
+
                                 break;
                             }
-                        }
-                        else
-                        {
-                            isLinkDead = true;
-                            abort_requested = false;
-                            break;
                         }
                     }
 
@@ -189,9 +216,14 @@ void vCanTxTask(void *pvParameters)
 
                     uint8_t can_tx_payload[13] = {id_sidh, id_sidl, 0x00, 0x00, DLC, temp_part_15_8, temp_part_7_0, press_part_31_24, press_part_23_16, press_part_15_8, press_part_7_0, (uint8_t)current_reading.seq, 0x0};
 
-                    mcp2515_load_tx_buffer(MCP_Load_TXB0SIDH, can_tx_payload, 13U);
+                    if (xSemaphoreTake(xSPISemaphoreHandle, portMAX_DELAY) == pdTRUE)
+                    {
+                        mcp2515_load_tx_buffer(MCP_Load_TXB0SIDH, can_tx_payload, 13U);
+                        mcp2515_rts(&location, 1U);
 
-                    mcp2515_rts(&location, 1U);
+                        spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                        configASSERT(spi_give_result);
+                    }
 
                     // remember the reading as previous and set pending
                     prev_reading = current_reading;
@@ -304,23 +336,38 @@ void vStatusTask(void *pvParameters)
         // the task waits for a button signal
         if (xSemaphoreTake(xButtonSemaphore, portMAX_DELAY) == pdTRUE)
         {
-            log_printf((uint8_t)LOG_STATUS_ID, "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
+            if (log_lock(LOG_STATUS_ID) == pdTRUE)
+            {
+                // TODO: remove after the Stage 4
+                vTaskDelay(pdMS_TO_TICKS(600));
 
-            // for signalling, one side only gives (the ISR), the other side only takes (the task)
+                if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(200)) == pdTRUE)
+                {
+                    uint8_t eflg_val = 0;
+                    uint8_t tec_val = 0;
+                    uint8_t rec_val = 0;
+
+                    mcp2515_read(EFLG, &eflg_val, 1U);
+                    mcp2515_read(TEC, &tec_val, 1U);
+                    mcp2515_read(REC, &rec_val, 1U);
+
+                    BaseType_t spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                    configASSERT(spi_give_result);
+
+                    log_printf_locked((uint8_t)LOG_STATUS_ID, "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
+                    log_printf_locked((uint8_t)LOG_STATUS_ID, "log drop CAN TX = %lu, log drop SENSOR = %lu, log drop STATUS = %lu\n", log_drop_getter(LOG_CAN_TX_ID), log_drop_getter(LOG_SENSOR_ID), log_drop_getter(LOG_STATUS_ID));
+                    log_printf_locked((uint8_t)LOG_STATUS_ID, "TEC = %u, REC = %u, EFLG = 0x%02X\n", tec_val, rec_val, eflg_val);
+                }
+                else
+                {
+                    log_printf_locked((uint8_t)LOG_STATUS_ID, "SPI take timeout, holder = %s, task name = %s\n", xSemaphoreGetMutexHolder(xSPISemaphoreHandle), pcTaskGetName(xStatusHandle));
+                }
+
+                log_unlock();
+                // log_printf((uint8_t)LOG_STATUS_ID, "exti0 counter = %lu, failed gives counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, xTaskGetTickCount());
+                // for signalling, one side only gives (the ISR), the other side only takes (the task)
+            }
         }
-    }
-}
-
-void vLowPriorityTask(void *pvParameters)
-{
-    (void)pvParameters;
-
-    uint32_t counter = 0;
-
-    for (;;)
-    {
-        log_printf((uint8_t)LOG_LOW_ID, "%lu-----------------------------------------------------------------------------------------------\n", counter);
-        counter++;
     }
 }
 
@@ -437,6 +484,10 @@ int main(void)
 
     log_init();
 
+    // SPI semaphore creation
+    xSPISemaphoreHandle = xSemaphoreCreateMutexStatic(&xSPISemaphoreBuffer);
+    configASSERT(xSPISemaphoreHandle);
+
     // tasks creation
 
     TaskHandle_t xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
@@ -445,12 +496,8 @@ int main(void)
     TaskHandle_t xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
     configASSERT(xCanTxHandle);
 
-    TaskHandle_t xStatusHandle = xTaskCreateStatic(vStatusTask, "STATUS_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_STATUS_TASK, xStatusStack, &xStatusTaskBuffer);
+    xStatusHandle = xTaskCreateStatic(vStatusTask, "STATUS_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_STATUS_TASK, xStatusStack, &xStatusTaskBuffer);
     configASSERT(xStatusHandle);
-
-    // TODO: remove after Stage 3
-    TaskHandle_t xLowPriorityHandle = xTaskCreateStatic(vLowPriorityTask, "LOW_PRIORITY_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_LOW_PRIORITY_TASK, xLowPriorityStack, &xLowPriorityTaskBuffer);
-    configASSERT(xLowPriorityHandle);
 
     // before calling button_init() create the semaphore
     xButtonSemaphore = xSemaphoreCreateBinaryStatic(&xButtonSemaphoreBuffer);

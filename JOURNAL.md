@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-06
+
+**Morning:**
+- Almost finished the Stage 4: implemented the reproduce step, finishing the detect step.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-05
 
 **Morning:**

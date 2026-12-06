@@ -17,5 +17,8 @@ typedef enum
 void log_init(void);
 __attribute__((format(printf, 2, 3))) void log_printf(uint8_t id, const char *fmt, ...);
 uint32_t log_drop_getter(uint8_t id);
+void log_printf_locked(uint8_t id, const char *fmt, ...);
+BaseType_t log_lock(uint8_t id);
+void log_unlock(void);
 
 #endif // LOG_H
