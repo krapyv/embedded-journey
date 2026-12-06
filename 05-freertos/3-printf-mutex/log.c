@@ -13,6 +13,7 @@ static uint32_t drop[LOG_ID_COUNT];
 static SemaphoreHandle_t xLogPrintfSemaphoreHandle;
 static StaticSemaphore_t xLogPrintfSemaphoreBuffer;
 
+// holds the holder from the most recent timeout of any caller
 static const char *log_printf_holder; // only valid while that task exists
 
 static char buffer[128];
@@ -48,7 +49,6 @@ void log_printf(uint8_t id, const char *fmt, ...)
     configASSERT(id < LOG_ID_COUNT);
 
     BaseType_t take_result = xSemaphoreTake(xLogPrintfSemaphoreHandle, pdMS_TO_TICKS(LOG_PRINTF_TAKE_TIMEOUT_MS));
-    // BaseType_t take_result = xSemaphoreTake(xLogPrintfSemaphoreHandle, portMAX_DELAY);
     if (take_result == pdTRUE)
     {
         va_list args; // declare the list
@@ -57,22 +57,20 @@ void log_printf(uint8_t id, const char *fmt, ...)
         log_format_and_send(id, fmt, args);
         va_end(args);
 
+        BaseType_t give_res = xSemaphoreGive(xLogPrintfSemaphoreHandle);
+        configASSERT(give_res);
+    }
+    else
+    {
         TaskHandle_t log_taskHandle = xSemaphoreGetMutexHolder(xLogPrintfSemaphoreHandle);
         if (log_taskHandle != NULL)
         {
-            // holds the holder from the most recent timeout of any caller
             log_printf_holder = pcTaskGetName(log_taskHandle);
         }
         else
         {
             log_printf_holder = "none";
         }
-
-        BaseType_t give_res = xSemaphoreGive(xLogPrintfSemaphoreHandle);
-        configASSERT(give_res);
-    }
-    else
-    {
         drop[id]++;
     }
 }

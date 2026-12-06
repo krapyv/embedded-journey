@@ -34,6 +34,9 @@
 **Morning:**
 - Almost finished the Stage 4: implemented the reproduce step, finishing the detect step.
 
+**Afternoon:**
+- Finished the Stage 4: detect step and the fix.
+
 **Evening:**
 
 **Problems encountered:**
