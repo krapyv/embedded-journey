@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-07
+
+**Morning:**
+- Wrote a Linkedin post about the deadlock, detect step and fix.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-06
 
 **Morning:**
