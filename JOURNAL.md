@@ -33,6 +33,7 @@
 
 **Morning:**
 - Wrote a Linkedin post about the deadlock, detect step and fix.
+- Finished the Stage 5: event groups. The Week 31 is done.
 
 **Evening:**
 

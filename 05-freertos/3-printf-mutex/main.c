@@ -9,6 +9,7 @@
 #include "queue.h"
 #include "task.h"
 #include "semphr.h"
+#include "event_groups.h"
 #include "log.h"
 #include <stdio.h>
 
@@ -53,6 +54,10 @@ static StaticSemaphore_t xButtonSemaphoreBuffer;
 static SemaphoreHandle_t xSPISemaphoreHandle;
 static StaticSemaphore_t xSPISemaphoreBuffer;
 
+// event group
+static EventGroupHandle_t xEventGroupHandle;
+static StaticEventGroup_t xCreatedEventGroup;
+
 volatile uint32_t failed_gives_counter = 0;
 volatile uint32_t exti0_counter = 0;
 
@@ -81,6 +86,11 @@ void vCanTxTask(void *pvParameters)
     {
         // log it and keep logging each period, without touching the MCP2515
         isConfigurationFailed = true;
+        xEventGroupSetBits(xEventGroupHandle, EVENT_GROUP_MCP_FAILED);
+    }
+    else
+    {
+        xEventGroupSetBits(xEventGroupHandle, EVENT_GROUP_MCP_READY);
     }
 
     for (;;)
@@ -348,46 +358,61 @@ void vStatusTask(void *pvParameters)
     for (;;)
     {
         // the task waits for a button signal
+        // for signalling, one side only gives (the ISR), the other side only takes (the task)
         if (xSemaphoreTake(xButtonSemaphore, portMAX_DELAY) == pdTRUE)
         {
+            TickType_t taken = xTaskGetTickCount();
+            EventBits_t ev_gr_wait_bits = xEventGroupWaitBits(xEventGroupHandle, EVENT_GROUP_MCP_READY | EVENT_GROUP_MCP_FAILED, pdFALSE, pdFALSE, pdMS_TO_TICKS(EVENT_GROUP_MCP_WAIT_MS));
 
-            if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
+            // MCP_READY bit is set
+            if ((ev_gr_wait_bits & EVENT_GROUP_MCP_READY) != 0)
             {
-                uint8_t eflg_val = 0;
-                uint8_t tec_val = 0;
-                uint8_t rec_val = 0;
-
-                mcp2515_read(EFLG, &eflg_val, 1U);
-                mcp2515_read(TEC, &tec_val, 1U);
-                mcp2515_read(REC, &rec_val, 1U);
-
-                BaseType_t spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
-                configASSERT(spi_give_result);
-
-                if (log_lock(LOG_STATUS_ID) == pdTRUE)
+                if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
                 {
-                    log_printf_locked((uint8_t)LOG_STATUS_ID, "exti0 counter = %lu, failed gives counter = %lu, spi timeout counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, spi_timeout_counter, xTaskGetTickCount());
-                    log_printf_locked((uint8_t)LOG_STATUS_ID, "log drop CAN TX = %lu, log drop SENSOR = %lu, log drop STATUS = %lu\n", log_drop_getter(LOG_CAN_TX_ID), log_drop_getter(LOG_SENSOR_ID), log_drop_getter(LOG_STATUS_ID));
-                    log_printf_locked((uint8_t)LOG_STATUS_ID, "TEC = %u, REC = %u, EFLG = 0x%02X\n", tec_val, rec_val, eflg_val);
-                    log_unlock();
-                }
-            }
-            else
-            {
-                const char *spi_holder;
-                TaskHandle_t spi_taskHandle = xSemaphoreGetMutexHolder(xSPISemaphoreHandle);
-                if (spi_taskHandle != NULL)
-                {
-                    spi_holder = pcTaskGetName(spi_taskHandle);
+                    uint8_t eflg_val = 0;
+                    uint8_t tec_val = 0;
+                    uint8_t rec_val = 0;
+
+                    mcp2515_read(EFLG, &eflg_val, 1U);
+                    mcp2515_read(TEC, &tec_val, 1U);
+                    mcp2515_read(REC, &rec_val, 1U);
+
+                    BaseType_t spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                    configASSERT(spi_give_result);
+
+                    if (log_lock(LOG_STATUS_ID) == pdTRUE)
+                    {
+                        log_printf_locked((uint8_t)LOG_STATUS_ID, "exti0 counter = %lu, failed gives counter = %lu, spi timeout counter = %lu, tick = %lu\n", exti0_counter, failed_gives_counter, spi_timeout_counter, xTaskGetTickCount());
+                        log_printf_locked((uint8_t)LOG_STATUS_ID, "log drop CAN TX = %lu, log drop SENSOR = %lu, log drop STATUS = %lu\n", log_drop_getter(LOG_CAN_TX_ID), log_drop_getter(LOG_SENSOR_ID), log_drop_getter(LOG_STATUS_ID));
+                        log_printf_locked((uint8_t)LOG_STATUS_ID, "TEC = %u, REC = %u, EFLG = 0x%02X\n", tec_val, rec_val, eflg_val);
+                        log_unlock();
+                    }
                 }
                 else
                 {
-                    spi_holder = "none";
+                    const char *spi_holder;
+                    TaskHandle_t spi_taskHandle = xSemaphoreGetMutexHolder(xSPISemaphoreHandle);
+                    if (spi_taskHandle != NULL)
+                    {
+                        spi_holder = pcTaskGetName(spi_taskHandle);
+                    }
+                    else
+                    {
+                        spi_holder = "none";
+                    }
+                    log_printf((uint8_t)LOG_STATUS_ID, "SPI take timeout, holder = %s, task name = %s\n", spi_holder, pcTaskGetName(NULL));
                 }
-                log_printf((uint8_t)LOG_STATUS_ID, "SPI take timeout, holder = %s, task name = %s\n", spi_holder, pcTaskGetName(NULL));
             }
-
-            // for signalling, one side only gives (the ISR), the other side only takes (the task)
+            // MCP_FAILED is set
+            else if ((ev_gr_wait_bits & EVENT_GROUP_MCP_FAILED) != 0)
+            {
+                log_printf((uint8_t)LOG_STATUS_ID, "MCP2515 not configured, printed - taken=%lu\n", xTaskGetTickCount() - taken);
+            }
+            // neither is set, timeout
+            else
+            {
+                log_printf((uint8_t)LOG_STATUS_ID, "MCP2515 init hasn't finished, printed - taken=%lu\n", xTaskGetTickCount() - taken);
+            }
         }
     }
 }
@@ -504,6 +529,10 @@ int main(void)
     configASSERT(sensorQueue);
 
     log_init();
+
+    // event group creation
+    xEventGroupHandle = xEventGroupCreateStatic(&xCreatedEventGroup);
+    configASSERT(xEventGroupHandle);
 
     // SPI semaphore creation
     xSPISemaphoreHandle = xSemaphoreCreateMutexStatic(&xSPISemaphoreBuffer);
