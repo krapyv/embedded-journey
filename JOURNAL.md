@@ -33,6 +33,7 @@
 
 **Morning:**
 - Finished what I haven't done the day before: to analyze the Stage 5 of the Week 31.
+- Completed the JOURNAL logs for 02.12, 03.12, 05.12 and started for 06.12. 
 
 **Evening:**
 
@@ -67,8 +68,17 @@
 **Evening:**
 - Found the topic and screenshots to the linkedin post.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Printf Mutex - Stage 4: designing the deadlock lab:**
+*Problems encountered:* There's no natural log -> SPI order: the log mutex is private and only taken inside `log_printf()`.
+
+*Design decision:*
+- Add `log_log()` / `log_unlock()` for atomic multi-line blocks. That's how deadlocks really get it: a conveniance API quietly changes the lock order.
+- Status task: log -> SPI (lock, read TEC/REC/EFLG, print). CAN TX: SPI -> log (logs "ok" while holding SPI).
+- No recursive mutex (a design smell). Instead, a second function `log_printf_locked()` that neither takes nor gives, and asserts `xSemaphoreGetMutexHolder(handle) == xTaskGetCurrentTaskHandle()`. That needs the handle argument, otherwise "expected an expression".
+- `log_lock()` returns a status. The caller must skip the block, and must no unlock, if it failed.
+- Shared static helper `log_format_and_send(id, fmt, va_list)`. A helper can't take `...`; it takes a `va_list` like `vsnprintf`. `va_list` is opaque and target-specific; it is only passed, never inspected.
+- The SPI mutex covers one CS-framed transaction plus its log call, never a `vTaskDelay`. `load_tx_buffer` + `rts` are locked as one logical unit.
+- Deterministic interleaving: a `vTaskDelay` > 500 ms (CAN TX period) inside the status task's log block, before its SPI take. Thais is a deliberate "block while holding" lever, marked TODO.
 
 **Root cause at the register level:**
 -
@@ -85,11 +95,111 @@
 **Evening:**
 - Finished the Stage 3: measure the worst case wait - CAN TX and low-priority inside the `log_printf()`.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Printf Mutex - Stage 2: design decisions for log_printf():**
+*Design decision 1: format inside the lock, into one static buffer.*
 
-**Root cause at the register level:**
--
+|Type | A: static buffer under the lock | B: buffer on each caller's stack |
+| --- | --- | --- |
+| Hold time | format + send | send only |
+| RAM | 128 B total | 128 B * 4 = 512 B |
+
+Formatting is ~132 µs against up tp ~11 ms of polling send, about 1% more hold, and it saves 384 B. A wins, because TX is polling. With a ring-buffer TX the hold is a few µs, formatting dominates, and B would win. I wrote down the reason, not just the choice. `vsnprintf` still runs on the caller's stack either way (a few hundred bytes). so A does not save that.
+
+*Design decision 2: timeout.*
+- First attempt: 11.5 ms worst case -> 15 ms. That's right only for the highest logger.
+- Correction: the status task (2) can also be passed by CAN TX (3) and sensor (4) waiters and their lines, plus non-logging CPU work. Worst-case digits: low 101 + CAN TX ~68-69 + sensor fail 37 = 206 characters -> 17.9 ms on the wire.
+- Result: x3 margin (covers formatting and preemption) + 1 tick -> 55 ms, one value for every caller.
+
+* A timeout here is a fault detector, not a performance knob. It should never fire in a healthy system, and too tight a value causes false drops. The real cost of one generous value is slow fault detection: the sensor task sits up to 55 ms before it learns something is wrong. That's acceptable against a 500 ms period, and the sentence goes in the design notes.
+
+*Design decision 3: who gets the mutex at the give.* FreeRTOS has no direct handoff.
+1. `xSemaphoreGive()` first drops the holder back to its base priority.
+2. It moves the highest waiter to Ready.
+3. The waiter preempts, because it's higher than the giver's base priority, and repeats its take.
+
+The low task can't re-take in between. The window does exist when waiter and giver have the same priority. That's why the priority drop comes before the wake.
+
+**FreeRTOS Printf Mutex - Stage 2: building the log module:**
+*Design decision:* `log.c`/`log.h` contain:
+- `log_init(vold)`, called in `main()` before task creation.
+- `log_printf(uint8_t id, const char *fmt, ...)` with `__attribute__((format(printf, 2, 3)))`, with restores `-Wformat` checking.
+- Static mutex, static 128-byte buffer and per-caller `drop[LOG_ID_COUNT]`, all private to the module.
+- A getter for the drops.
+- `void` return: no caller can do anything useful with a FAIL. This also avoids MISRA 17.7 `(void)` noise.
+- A comment: never call from an ISR.
+
+*Problems encountered:*
+1. I asked whether `configASSERT(id)` is enough.
+2. I didn't know `va_start`/`va_end`.
+3. The first version had no `else` on the take.
+4. `configASSERT(xSemaphoreGive(...))`, then `configASSERT(xSemaphoreGive(...) != pdFALSE)`.
+5. `log.h` used `uint8_t` without `<stdint.h>`.
+6. `void log_init()` instead of (void).
+7. To test the timeout path, I proposed removing `log_init()`.
+
+*Root cause / Fix:*
+1. `configASSERT(id)` halts on valid ID 0 and passes 7. Use the count sentinel: `configASSERT(Id < LOG_ID_COUNT)`; `<=` would allow `drop[4]`. A negative argument converted to `uint8_t` wraps modulo 2^8 (-1 -> 255) and fails the check. That's conversion, well-defined; signed overflow is the UB one. `uint8_t` fixes the signedness in the signature, while an enum's underlying type is the compiler's choice.
+2. `...` can't be forwared. Use `va_list` + `va_start(ap, fmt)` -> `vsnprintf` -> `va_end`. Placed on adjacent lines around the single call, no path can skip `va_end`.
+3. A timeout was never counted, so a deadlock would show 0 drops. Fixed with a single-exit structure: if take OK -> format -> send -> one give; else -> count. No early return between take and give. A negative `vsnprintf` result also drops + counts, but still falls through to the give.
+4. An assert argument must be safe to delete. With asserts compiled out, the give disappears and the mutex is never released. Store te result in a `BaseType_t`, then assert the variable.
+5. A header must include what it uses.
+6. Before C23, `()` means "unspecified arguments" (MISRA 8.2).
+7. A NULL handle doesn't timeout: FreeRTOS's own assert in `xSemaphoreTake` halts, or with asserts off it faults on a NULL read. A real timeout test needs a valid mutex held longer than the timeout.
+
+**FreeRTOS Printf Mutex - Stage 2: forced-timeout test (LOG_PRINTF_TAKE_TIMEOUT_MS = 1):**
+*Prediction (corrected):* sensor 0 (it only logs on BMP280 failure). CAN TX and status drop ~9 of 10 attempts, succeeding only in the last ~1 ms of an 8.85 ms low line (= approx. 11 %). Low task 0.
+* My first prediction was wrong: I expected the low task to drop while others hold the mutex. With polling TX the holder never blocks, so a lower-priority task never even gets the CPU to try.
+
+*Measurements:*
+* `drop = {0, 1523, 146, 0}`
+* `xTickCount = 912493` -> 1825 CAN TX attempts -> 16.5 % success
+* `exti0_counter = 153`, status successes 7 -> 4.6 %
+* `failed_gives_counter = 0`
+* The capture had no inserted lines, and the low task's line numbers ran without gaps from 1863 to 2655.
+
+*Root cause (CAN TX vs status difference):* A 1-tick timeout isn't 1 ms; it ends at the next tick interrupt.
+* Status presses land at random within a tick, so the average wait is ~0.5 ms -> 0.5/8.85 = approx. 5.6 % (measured 4.6 %).
+* CAN TX's chain starts on a tick (the sensor task's `xTaskDelayUntil`), so it calls take just after a tick and gets nearly the full 1 ms -> approx. 11 %.
+* The gap to the measured 16.5 % is unexplained; noted, not chased.
+
+**FreeRTOS Printf Mutex - Stage 2: 10-minute clean run:**
+*Problems encountered:*
+1. The first run wasn't captured to a file.
+2. My suggested `grep -cE '^[0-9]+-+[^-]'` would have counted every line as bad.
+
+*Root cause:*
+1. Without `minicom -C`, only the scrollback exists.
+2. The driver's `\r` before `\n` counts as "not a dash".
+
+*Fix:*
+- `minicom -D /dev/ttyUSB0 -b 115200 -C stage2_clean.txt`. Check with `wc -l` that the file grows. Quit with Ctrl-A X so minicom flushes the file.
+- Check: `tr -d '\r' < stage2_clean.txt | grep -cE '^[0-9]+-+[^-]'`.
+
+*Verification:* `wc -l` = 72 460 lines (approx. 10.7 min at 8.85 ms/line), 0 inserted lines, `drop = {0, 0, 0, 0}`, status lines 1 = `exti0_counter` 1. One press is thin evidence; the earlier runs with dozens of presses back it up.
+
+**FreeRTOS Printf Mutex - Stage 3: predicting and measuring the worst-case wait:**
+*Calculations:*
+- Low line at this point in the run = 5-digit counter + dashes + `\n` = 101 characters + driver `\r` = 102 * 86.8 µs = 8853.6 µs.
+- DWT `CYCCNT` at 16 MHz: 1 cycle = 62.5 ns; divide by 16 for µs.
+
+*Problems encountered (formatting measurement):*
+1. `start` was read at the top of `log_printf()`, before the take, so a waiting caller's ~8.8 ms ended up in "formatting".
+2. All tasks overwrote one variable with their latest sample.
+
+*Fix:* The window covers only `va_start` -> `vsnprintf` -> `va_end`. It updates only for `LOG_LOW_ID` and keeps max/min. The ID filter alone makes it single-writer; the mutex is a second guarantee.
+
+*Measurements:* formatting mix 2114 cycles = 132 µs (clean), max 7986 = 499 µs (includes preempting inside the window).
+
+*Problems encountered (prediction):* I added formatting on top: 8853.6 + 132 + 7 = approx. 9.0 ms.
+
+*Root couse:* That double-counts. At the give, 2 bytes (~174 µs) are still draining in the USART. The low task re-takes and formats the next line while the hardware drains. 132 µs < 174 µs, so formatting is hidden. My own Stage 1/2 data (113 lines/s = approx. 8.85 ms per line) already showed it.
+
+*Design decision (prediction):* typical worst case = 8.86 ms (141 760 cycles). Bound when formatting is preempted: 8853.6 + (499 - 173.6) = 9.19 ms (~147 000 cycles).
+
+*Fix (wait measurement):*
+Split the take out of the if: read CYCCNT -> take into a `BaseType_t` -> read CYCCNT -> if. Record only for `LOG_CAN_TX_ID` and only on a successful take. Renamed the variables to `measured_mutex_wait_max/min`, so the GDB output can't be confused with the formatting numbers.
+
+*Prediction vs result:* max 142 477 cycles = 8.905 ms, inside [8.86, 9.19]. min 3 317 cycles = 207 µs, not "a few hundred cycles": CAN TX almost never finds the mutex free. A plausible but unproven explanation: tick and UART share the HSI, so the arrival phase repeats.
 
 # 2026-12-04
 
@@ -114,11 +224,58 @@
 **Evening:**
 - Continued implementing the Stage 1: fixing the buffers and UART.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Printf Mutex - Stage 0: Q3, mutex vs gatekeeper:**
+*Problems encountered:*
+1. I said the gatekeeper decouples the sender "since the peripheral is taken".
+2. I said entries on a full queue are "dropped".
 
-**Root cause at the register level:**
--
+*Root cause:*
+1. The sender never touches the UART at all. Its cost is copying into the queue, which doesn't depend on baud rate.
+2. Nothing is dropped automatically; the outcome depends on the send timeout. Timeout 0 means the message is lost (unless counted). A non-zero timeout means the sender blocks until the gatekeeper drains a slot at UART speed, which re-couples it to the UART.
+
+**FreeRTOS Printf Mutex - Project setup: from gatekeeper to direct printing:**
+*Design decision:* New folder `05-freertos/3-printf-mutex/`, copied from Week 30. Week 30 stays intact as the gatekeeper reference for comparison.
+* Removed: `vLoggerTask`, `logQueue`, `sendEntryToQueue()`, the priority-inversion mode.
+* Kept: drivers, sensor / CAN TX / status tasks, `sensorQueue`, static allocation, the overflow hook.
+* Logging uses polling TX, so the hold is calculable and the race is visible. 
+* Format buffers are local to each task, not global. A global buffer would add a second race on the buffer itself and hide the clean UART race.
+
+*Problems encountered (first conversion):*
+1. Every branch formatted into `buffer` and nothing sent it. `(void)len;` was hiding the "set but not used" warning that pointed straigh at it.
+2. The status line printed `arg0..arg2` but passed the UART counter as `arg3`, so it always showed 0. All of those counters belonged to the Week 30 gatekeeper anyway.
+3. `LogEvent_t` + `task_ConfigureLog()` packed values into a struct only to unpack them on the next line.
+4. Logger leftovers (`xLoggerStack`, queue storage) still took RAM, and a half-removed `#if (COMPILATION_MODE == NORMAL_MODE)` remained.
+5. I was still calling the buffered `usart2_tx_write()` (512-byte ring + TX ISR). With 4 unprotected producers, that would show a head-index race and drops, not cut lines.
+6. Format mismatches: `%02lX` with  a `uint8_t`, `%ld` with a `uint32_t` cast.
+
+*Fix:*
+* Format straight from the variables.
+* The status line shows tick, `exti0_counter` and `failed_gives_counter`.
+* The `#if` switch is removed everywhere.
+* Switched to `usart2_write_string()`: waits on TXE before each byte. `\n` in the strings; the driver adds '\r', so there's no `\r\r\n`.
+* Confirmed: `UART_MODE_TX_ONLY` sets only UE + TE, with no TXEIE and no NVIC enable, so there's exactly one kind of writer on DR.
+
+**FreeRTOS Printf Mutex - Stage 1: showing the race:**
+*Design decision:* A temporary priority-1 task (strictly lowest, so no time slicing) prints one ~101-character line (`<counter>----...`) in a forever loop with no delay. It's almost always mid-line, and recognizable filler makes insertions obvious. Marked TODO.
+
+| Task | Priority |
+| --- | --- |
+| sensor | 4 |
+| CAN TX | 3 |
+| status | 2 |
+| low | 1 |
+
+*Problems encountered:*
+1. Lines ended in fragments line `cou7`, `=2`, and some rows were a signle digit.
+2. My answer "the tick alone switches tasks mid-line" was wrong.
+
+*Root cause:*
+1. The terminal cut every line at column 80, and whatever came after kept overwriting the last column. It's a display artifact, not a race. Fixed with minicom `-w`/Ctrl-A W.
+2. If the 1 ms tick alone caused switches, every line would be cut every millisecond. With all priorities different, time slicing has nothing to rotate. A mid-line switch happens only when a higher-priority task becomes ready:
+* CAN TX insertion: the tick handler wakes the sensor task (4) via `xTaskDelayUntil` -> it posts to `sensorQueue` -> CAN TX (3) unblocks -> it preempts low (1).
+* Status insertion: EXTI0 -> `xSemaphoreGiveFromISR` -> `portYIELD_FROM_ISR` -> status (2).
+
+*Measurements:* CAN TX cuts at lines 9498 -> 9552 -> 9606, i.e. ~55 lines per 500 ms = approx. 9 ms per line. Predicted: 101 * 86.6 µs = approx. 8.8 ms.
 
 # 2026-12-02
 
@@ -128,11 +285,45 @@
 **Evening:**
 - Started deriving the Stage 0: design (theory questions etc).
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Printf Mutex - Stage 0: paper Q1, hold time and what bounds the wait:**
+*Calculations:* 115200 baud, 8N1 -> 1 bit = 8.68 µs, 1 character = 10 bits = 86.8 µs. A 60-character line = 5.208 ms of mutex hold in polling TX.
 
-**Root cause at the register level:**
--
+*Problems encountered:* My conclusions after the correct math were wrong in three ways:
+1. I called a 5.2 ms hold "extremely bad practice".
+2. I said the priority-5 task is "starved".
+3. I named the limiting mechanism as "queue + TX ISR".
+
+*Root cause:*
+1. A 5 ms hold is exactly what a mutex is for. It only blocks tasks that want the UART; every other task and every ISR keeps running. A 5 ms critical section would be bad, because it masks interrupts and freezes everything. Whether 5.2 ms is acceptable depends on the waiter's deadline, not on the number itself.
+2. Starvation means a task never gets the CPU. This is a bounded blocking: bounded priority inversion.
+3. I mixed two separate levers.
+- How long the mutex is held. This is my "queue + TX ISR" idea, which shortens the hold to microseconds.
+- Whether anything can stretch the hold. This is priority inheritance. The <= 5.2 ms bound only holds if no middle-priority task (sensor, CAN TX) can preempt the holder.
+
+**FreeRTOS Printf Mutex - Stage 0: the ring-buffer variant:**
+*Problems encountered:* I said the buffer indices are touched by "the three tasks, the TX ISR and I believe something else". I also called the TX interrupt the "CAN TX ISR".
+
+*Root cause:* "Touches" mixes reading and writing.
+- `head` is written by producers and read by the ISR.
+- `tail` is written by the ISR and read by producers for the full-check.
+
+Nothing else touches them.
+
+*Design decision:*
+- The mutex makes it SPSC. It turns three producers into one at any moment, so from the ISR's side it is my Week 20 SPSC buffer again, and the indices need no critical section. The mutex stays, but the hold shrinks from 5.2 ms to a few µs of copying.
+- Ordering. Write the data bytes first, then publish `head`. The compiler may reorder non-volatile data stores after a volatile `head` store. A compiler barrier between the two is enough: single-core M4 with the ISR on the same core, so no DMB is needed. A fully volatile buffer also works, but it forces order on every byte.
+- TXEIE in CR1. No extra "first entry" flag is needed: the ISR stops when `head == tail`, and the task sets TXEIE after every write. Only the task's read-modify-write can be split, because a task can't interrupt the ISR.
+* If the ISR touches only TXEIE: the task's stale write-back sets TXEIE = 1 on an empty buffer. The result in one spurious interrupt that clears it again. Harmless.
+* If the ISR also changes another CR1 bit (e.g. TCIE): the task's write-back restores the stale value and the ISR's change is lost.
+* Rule: either the ISR only touches TXEIE, or the task's CR1 read-modify-write goes inside a short `taskENTER_CRITICAL()`.
+- Full buffer. Drop and count, never block, otherwise a high-priority logger is coupled to UART speed again. Check space for the whole line before copying, so you never get half a line glued to the next. `dropped_lines` is written only by producers holding the mutex, so it's single-writer. 
+
+**FreeRTOS Printf Mutex - Stage 0: Q2, logging from the CAN RX ISR:**
+*Problems encountered:* I said correctly that an ISR can't use a mutex (no blocking, no owner, no inheritance) and that printf doesn't belong in an ISR, but i didn't say why. I proposed a binary semaphore for the handoff.
+
+*Root cause:* Printing 5.2 ms inside the CAN RX ISR at 500 kbit/s lets frames keep arriving while the MCP2515 can't be drained. A binary semaphore carries only 0/1, so it can't carry the CAN ID or DLC, and two frames before one take merge into one line.
+
+*Calculations:* 222 µs per 8-byte frame (111 bits, unstuffed). 5200 / 222 = 23.4, so 23 complete frames arrive. Use floor for "frames that arrived", ceil for "time needed". Unstuffed frames are the shortest, so 23 is the worst case.
 
 # 2026-12-01
 
