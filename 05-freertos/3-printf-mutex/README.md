@@ -1,17 +1,46 @@
-# FreeRTOS Sensor Reader + CAN sensor
-A FreeRTOS CAN sensor node: BMP280 readings are broadcast on CAN, and every event is logged over UART. The tasks talk to each other only through queues and semaphores. The only shared variables are single-writer and atomic-read drop counters.
-SensorTask every 500 ms initiates a BMP280 measurement. When the reading completes, the measurement reading populates the Sensor mailbox (a queue with length 1) by `xQueueOverwrite`. CanTxTask uses `xQueueReceive` to extract the measurement from the mailbox. Then the measurement reading is packed into a CAN frame and loaded into TXB0. Depending on the result (sent over CAN, error etc) an event is posted to logQueue. Depending on the event.id (CAN_TX_OK, CAN_TX_ERROR, SENSOR_READ_FAIL etc) the LoggerTask formats it into a 128-byte buffer and sends it over UART.
-On a button press, StatusTask posts a status event to logQueue with the number of messages waiting in logQueue and the drop counters.
-It sits on top of the existing USART driver and newly created `osal_time.h` that declares `osal_get_ms()` and `osal_delay_ms()`. The FreeRTOS implementation `time_freertos.c` implements `osal_get_ms()` and `osal_delay_ms()` using `xTaskGetTickCount`/`vTaskDelay`.
+# FreeRTOS Print Mutex
+Extends the FreeRTOS CAN sensor node so that several tasks share the UART and the SPI bus, protected by mutexes.
+Base system (tasks, CAN frame, queue, priorities): see the FreeRTOS Sensor Reader + CAN sensor README.
+
+## What changed
+
+- LoggerTask removed: every task prints directly through `log_printf()`, which is protected by a print mutex.
+- `log_lock()` / `log_unlock()`: use with `log_printf_locked()` to print a multi-line block without other tasks' lines appearing in the middle.
+- SPI mutex: CanTxTask and StatusTask now both access the MCP2515.
+- Event group: CanTxTask sets `EVENT_GROUP_MCP_READY` or `EVENT_GROUP_MCP_FAILED` after configuration, and StatusTask waits on it with a timeout of 300 ms.
+    * The bits must not be cleared on exit (`xClearOnExit = pdFALSE`), otherwise the first press would consume the state, and every later press would wrongly report "init hasn't finished".
+    * 300 ms timeout wasn't derived, it only needs to be well above the worst-case MCP2515 configuration time (reset + the 2 ms OST + the register writes).
+- StatusTask: 
+    * adds TEC, REC and EFLG to the status block.
+    * adds EXTI0 count, failed gives, SPI timeouts to the status block.
+- Drop counters: each one counts log lines that task tried to print but never reached the UART. A line is dropped, and the task's own counter goes up by 1, in three places: `log_printf()` timed out, `log_lock()` timed out, `vsnprintf()` returned a negative value - a formatting error.
 
 ## Task table
 
-| Task | Trigger | Priority | Reads from | Writes to |
+| Task | Trigger | Priority | Takes | Prints |
 | ---- | ------- | -------- | ---------- | --------- |
-| SensorTask | every 500 ms | 4 (the highest priority) | BMP280 | sensor mailbox|
-| CanTxTask | mailbox | 3 | mailbox | MCP2515 TXB0, logQueue |
-| LoggerTask | logQueue | 1 | logQueue | UART |
-| StatusTask | button | 2 | counters | logQueue |
+| SensorTask | 500 ms | 4 | print mutex (on failure) | on failure |
+| CanTxTask | mailbox | 3 | SPI mutex, print mutex | TX result |
+| StatusTask | button semaphore | 2 | SPI mutex, print mutex | TEC/REC/EFLG block |
+
+## StatusTask's outcomes
+
+On `EVENT_GROUP_MCP_READY`:
+- take SPI mutex;
+- read TEC, REC, EFLG;
+- give SPI mutex;
+- take print mutex via `log_lock()`;
+- print three lines via `log_printf_locked()`:
+    * exti0 counter, failed gives counter, spi timeout counter, tick
+    * log drop CAN TX, log drop SENSOR, log drop STATUS
+    * TEC, REC, EFLG
+- give print mutex via `log_unlock()`.
+
+On `EVENT_GROUP_MCP_FAILED`:
+- print "MCP2515 not configured".
+
+On timeout:
+- print "MCP2515 init hasn't finished".
 
 ## Project Structure
 
@@ -19,22 +48,24 @@ It sits on top of the existing USART driver and newly created `osal_time.h` that
 third_party/FreeRTOS-Kernel/
 ├── tasks.c     # Task creation, scheduling, and lifecycle management
 ├── list.c      # Circular, doubly linked list implementation
+├── event_groups.c # Event bits for signaling between tasks
 ├── queue.c     # Inter-task communication and synchronization primitives implementation, FIFO queues
 └── portable/GCC/ARM_CM4F/     # Hardware- and compiler-specific FreeRTOS port directory for ARM Cortex-M4F
     └── port.c      # Low-level hardware functions implementation: SysTick timer, PendSV and SVC interrupt handlers configuration, FPU register context saving management
 
-2-sensor-reader-can-sender/
+3-printf-mutex/
 ├── config/     # Project-specific kernel configuration
 │    └── FreeRTOSConfig.h      # Kernel customization, feature inclusion/exclusion, memory and hardware settings
 │
-├── main.c      # Application entry point: tasks static instances and queues, tasks: vLoggerTask, vCanTxTask, vSensorTask, vStatusTask, button initialization, main initialization, PRIORITY_INVERSION_TEST (compile-time #if)
-├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_ISR chosen, priorities, periods, buffer sizes, queue lengths
+├── main.c      # Application entry point: tasks static instances and sensor mailbox, tasks: vCanTxTask, vSensorTask, vStatusTask, button initialization, main initialization, event group, mutexes and semaphores initialization
+├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_ONLY chosen, priorities, periods, buffer sizes, sensor mailbox length, event group bits
 ├── sensor_reading.h    # SensorReading struct
-├── log_event.h    # LogEvent struct, Event_ID enum
+├── log.c   # print mutex, static buffer, init function, print functions, `log_lock()`/`log_unlock()`
+├── log.h   # Task ID enum for drop counters, timeout define, function headers
 ├── startup_stm32f411ceux.s     # Vector table definition, stack allocation, and Reset_Handler assembly
 ├── stm32f411.ld                # Linker script mapping text, data, and bss sections to FLASH and SRAM
-├── decode_frame.py    # Python/python-can decoder for human-readable CAN frame output, prints the time since the previous frame, and flags any sequence gap
-│
+└── decode_frame.py    # Python/python-can decoder for human-readable CAN frame output, prints the time since the previous frame, and flags any sequence gap
+
 reusable_drivers/
 ├── core/   # ARM Cortex-M4 and STM32F411 register definitions
 │    ├── stm32f411.h     # Memory boundaries and register definitions for AHB/APB peripherals
@@ -44,192 +75,88 @@ reusable_drivers/
 │    ├── osal_time.h     # Time function headers
 │    └── time_freertos.c      # FreeRTOS implementation of time functions
 │
-├── devices/bmp280      
+├── devices/bmp280 
 │    ├── bmp280.h        # Device handle, state machine enums, register map, and public API signatures
 │    └── bmp280.c     # BMP280 peripheral driver: state machine functions, calculation and compensation functions
 ├── devices/mcp2515
 │    ├── mcp2515.h        # SPI instructions, CAN register addresses, state enums, and public API signatures
 │    └── mcp2515.c       # MCP2515 peripheral driver: transaction, ISR and util functions
 │
-├── periph/     # Portable peripheral drivers
-│    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
-│    ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
-│    ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
-│    ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
-│    ├── uart.c      # USART2 register configuration and USART2_IRQHandler
-│    └── uart.h      # USART2 bit definitions, control macros, and function declarations
-└── utils/ring_buffer    
-     ├── ring_buffer.c   # Ring buffer initialization and control functions
-     └── ring_buffer.h   # Ring buffer control struct and function declarations
+└── periph/     # Portable peripheral drivers
+     ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
+     ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
+     ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
+     ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
+     ├── uart.c      # USART2 register configuration and USART2_IRQHandler
+     └── uart.h      # USART2 bit definitions, control macros, and function declarations
 ```
 
 ## Architecture Decisions
 
-1. Semaphores:
+1. Polling TX instead of the buffered driver.
 
-The PA0 button ISR gives a binary semaphore to StatusTask. The `EXTI0_IRQHandler` calls `xSemaphoreGiveFromISR`. Since the PA0 button has the NVIC priority of 5U, the NVIC priority rule (numerically >= `configMAX_SYSCALL_INTERRUPT_PRIORITY`) is satisfied.
+Polling made the mutex hold time a quantity we could calculate (102 * 86.8 µs) and measure (8.905 ms against 8.86 ms predicted). The cost is that every log call blocks its caller at UART speed. With a ring buffer underneath, the hold would drop to microseconds.
 
-`configMAX_SYSCALL_INTERRUPT_PRIORITY 4 << (8 - configPRIO_BITS)`, where `configPRIO_BITS 4U`.
-`configMAX_SYSCALL_INTERRUPT_PRIORITY` = 4 << 4 = 0x40, `EXTI0` = 5 >= 4.
+Polled TX means the print mutex is held for about 9 ms per line (27 ms for the status block). Durinh that time SensorTask (priority 4) can block on it, and StatusTask runs at priority 4 through inheritance. That's acceptable at a 500 ms period.
 
-* Binary semaphore: ISR only gives, StatusTask only takes:
-If StatusTask gave the semaphore back, its next take would succeed immediately, so it would never block, and LoggerTask (priority 1) would starve.
+8.905 ms was measured by `DWT->CYCCNT` = 142,477 cycles, multiplied by 62.5 ns = 8.905 ms.
 
-EXTI0 is the only ISR that calls the FreeRTOS API, since MCP2515 interrupts are disabled.
-USART TX ISR does not call any FreeRTOS API.
+2. One logging module with a private mutex.
 
-2. LogQueue struct size:
+All UART output goes through `log.c`, and the mutex, buffer and drop counters are `static` there, so no other code can print around the lock.
 
-A queue item has one fixed size. Every item is as big as the event that needs the most arguments, even an event that uses only one.
+3. Finite timeouts, sized from the worst legitimate hold.
 
-Each event needs some numbers to describe what happened. The event ID says what happened, the arguments carry the details.
+ Every mutex take has a timeout derived from a calculation (55 ms log, 200 ms SPI), with a x2-3 margin. A timeout is a fault detector that should never fire in a healthy system, so it's generous rather than tight.
 
-| Event | Format line | Arguments needed |
-| ----- | ----------- | ---------------- |
-| `EVT_CAN_TX_OK` | "CAN TX ok, seq = %lu, temp = %ld, press = %lu\r\n" | 3 |
-| `EVT_CAN_TX_ERROR` | "CAN TX error, EFLG = 0x%02lX, seq = %lu\r\n" | 2 |
-| `EVT_CAN_CONFIG_FAIL` | "CAN TX config fail, seq = %lu\r\n" | 1 |
-| `EVT_CAN_TX_DEAD` | "CAN TX dead, seq = %lu\r\n" | 1 |
-| `EVT_SENSOR_READ_FAIL` | "BMP280 read failed, err = %lu\r\n" | 1 |
-| `EVT_BUTTON_STATUS` | "logQ wait = %lu, sensorTask drops = %lu, CanTxTask drops = %lu, UART TX drops = %lu\r\n" | 4 |
-| `EVT_PI_RESULT` | "PI wait = %lu, lock type = %lu\r\n" | 2 |
+- Log:
 
-EventID - uint8_t
-arg0..3 - uint32_t
-Timestamp (tick) - uint32_t
+CAN TX OK:
+"CAN TX ok, seq = 10000000000, temp = 1000000000, press = 1000000000\n"
 
-LogQueue sizeof = uint8_t + 5 * uint32_t = 1 + 5 * 4 = 1 + 20 = 21 bytes + 3 bytes of tail padding = 24 bytes.
+Worst case - 67-68 characters
 
-Tail padding because uint8_t is the last member of the struct.
+Sensor failure :
+"BMP280 read failed, err = 1000000000\n"
 
-Text formatted only in LoggerTask.
+Worst case - 37 characters
 
-3. LogQueue length 6:
+101 + 68 + 37 = 206 * 10 * 8.68 microseconds = 17880.8 = 17.8808 ms => 2-3 times the worst case -> 18 * 3 = 54 ms + 1 tick for tick granularity -> 55 ms.
 
-LoggerTask normally keeps up easily (about 2 events/s arrive, and it can print far more: 11 520 B/s / ~50 B per line = 230 lines/s against 2 events/s), so the queue only has to absorb short bursts, like a CAN event plus a few button presses arriving while the lowest-priority logger is briefly preempted. Six slots (144 bytes = 24 bytes * 6) cover those bursts cheaply, anything beyond is dropped and counted by design, and the 512-byte UART buffer was then sized to hold six typical formatted lines, about four worst-case lines.
+- SPI:
 
-4. One owner per peripheral:
+The SPI timeout (200 ms) was derived for an earlier design where SPI was held across a log call. It no longer is, so the real worst-case SPI wait is under 10 ms. 200 ms stays as a safe upper bound but isn't re-derived.
+4. Drop and count instead of blocking or retrying.
 
-SensorTask -> I2C/BMP280, CanTxTask -> SPI/MCP2515, LoggerTask -> USART2.
-No two tasks ever touch the same peripheral, so no locks are needed.
+A failed take drops the line and increments a counter for that task, plus records who held the mutex (with `xSemaphoreGetMutexHolder()`). The log itself can't report a logging failure, so the evidence is "record now, report later" through the counters and the status block.
 
-5. Fully static allocation:
+5. `log_lock()`/`log_printf_locked()` for atomic blocks.
 
-`configSUPPORT_DYNAMIC_ALLOCATION 0`. No runtime heap, all RAM use is known at link time, and accidental dynamic calls don't compile.
+The status task can print several lines as one block, and `log_printf_locked()` asserts that the caller really holds the lock:
+`configASSERT(xSemaphoreGetMutexHolder(...) == xTaskGetCurrentTaskHandle());`.
 
-6. Priorities:
+6. No task holds one mutex while taking another.
 
-* Sensor 4, CanTx 3, Status 2, Logger 1:
-Ordered by deadline: sampling and the CAN frame have real deadlines, the status line is soft, and the log has no deadline.
+Each task finishes with SPI (reads into locals, gives it back) before it logs. That breaks the hold and wait condition, so a cycle like status -> SPI -> CAN TX -> log -> status can't form.
 
-* Producer above consumer (Sensor > CanTx):
-Minimal sampling jitter; CanTx's CPU work is tens of µs, so the frame still leaves microseconds later.
+7. A static buffer formatted under the lock.
 
-7. SensorQueue as mailbox (length 1, `xQueueOverwrite`):
+One shared 128-byte buffer saves 256 bytes compared with one buffer per task, and formatting adds almost nothing to the hold time because when a polled print returns, up to 2 bytes are still in DR and the shift register (about 174 µs), and the next format runs during that time. The mutex then protects both the buffer and the UART.
 
-A reading is state: only the freshest matters, and losses show up as seq gaps at the receiver.
+8. Event-group bits as state (READY/FAILED) with an OR wait.
 
-8. Log overflow: drop newest, timeout 0, per-producer drop counters.
+Init happens inside CAN TX after the scheduler starts, so the status task must wait for it, and the bit also tells it how init ended. The bits are never cleared on exit because they describe state, and the wait has a timeout so a stuck init can't hang the button.
 
-The oldest line is usually the root cause; producers are never delayed by the logger; every loss is counted.
+9. Synchronization only where the order doesn't already guarantee it.
 
-9. OSAL time layer (`osal_get_ms`, `osal_delay_ms`), implementation chosen by the Makefile.
+Nothing initialized in `main()` before the scheduler needs a bit, and CAN TX already waits on the sensor queue.
+- Logger: `log_init()` runs in `main()` before `vTaskStartScheduler()`, so the line order guarantees it.
+- BMP280: nobody depends on it. CAN TX's `xQueueReceive(..., portMAX_DELAY)` already waits for the first reading; the queue is the synchronization.
+- MCP2515: `mcp2515_configure()` runs inside CAN TX, without the SPI mutex, while the status task is already running. A press during boot could read EFLG/TEC/REC mid-configuration. That's a real race.
 
-Drivers don't depend on the OS; one source for bare-metal and FreeRTOS.
+10. SPI locked per logical operation, never across a delay. 
 
-10. `osal_delay_ms` rounds up and adds 1 tick.
-
-`vTaskDelay(n)` guarantees only n-1 ticks, and `pdMS_TO_TICKS` truncates.
-
-11. RC debounce:
-
-10 kOhms 1 % + 1 µF (τ =  10 ms), external pull-up. One edge per press. Designed for the worst-case corner (about 8-12 ms).
-
-Measured: 
-- 10 presses: 25 EXTI interrupts without RC, 10 with.
-
-PA0 input's Schmitt-trigger hysteresis is what turns the slow RC edge into a single clean edge.
-
-12. CAN frame: 
-
-One TX buffer, temperature and pressure as one consistent snapshot, and a 1-byte alive counter as in real ECUs.
-
-The single-frame sensor layout (ID 0x100, DLC 8):
-- bytes 0-1  temperature int16, 0.01 degC, MSB first
-- bytes 2-5  pressure uint32, Q24.8 Pa, MSB first
-- byte  6    sequence counter uint8 (wraps 255 -> 0)
-- byte  7    reserved (expected 0)
-
-13. MCP2515 interrupts disabled:
-
-TX-only with polling; the RX task deferred for the later projects.
-
-14. CAN check-before-load, no TX interrupts:
-
-There are 5 possible attempts of TXREQ reading. If the TXREQ is set, there is an abortion attempt by clearing TXREQ, and then blocking for 2 ms before the new `read_status` request. If after the 5th time the TXREQ is not cleared, the SPI link is dead or something else happened. The `CAN_TX_DEAD` is unrecoverable without powering the board off and back on.
-
-15. SensorTask `xTaskDelayUntil` with a 500 ms period; resync on overrun:
-
-Fixed release times; for sampling, missed periods are skipped, not replayed.
-
-16. Seq assigned by SensorTask, only on successful readings:
-
-It's assigned where the data is created, so downstream losses become visible gaps; a failed reading produces no frame (the receiver's timeout catches it).
-
-17. Priority inversion test:
-
-- L (low): takes a lock, busy-works for 50 ms, gives it back.
-- H (high): wakes slightly after L has taken the lock, takes it, and measures how long it waited (tick before vs after the take).
-- M (medium): wakes while H is blocked and busy-loops for 200 ms without touching the lock.
-
-* Tasks:
-| Task | Priority | Role |
-| ---- | -------- | ---- |
-| LoggerTask | 1 | prints the results |
-| L | 2 | takes the lock, works ~50 ms, gives it back |
-| M | 3 | wakes while H is blocked, works ~200 ms, never touches the lock |
-| H | 4 | takes the lock, measures how long it waited, logs it |
-
-L's busy-work ends after 50 ms of elapsed ticks, including time preempted.
-
-18. SensorTask advances the BMP280 state machine itself, blocking between steps:
-
-The I2C transfers complete in the EV/ER ISRs. SensorTask only advances the state machine: it calls `I2C_Process()` and `BMP280_Process()` in an inner loop with a 2 ms `xTaskDelayUntil` between steps, until the result is READY or FAILED. While it blocks, lower-priority tasks run, so a forced-mode measurement (about 6-8 ms) costs a few short wakeups at priority 4 instead of several milliseconds of busy CPU. The same loop runs once at startup for the chip ID and calibration reads. If init fails, every period posts `EVT_SENSOR_READ_FAIL` and no frame is sent.
-
-2 ms is short compared with the measurement time, so the reading is late by at most one sub-period (about 2 ms), and it costs only 3-4 wakeups per reading.
-
-
-## Test results
-
-1. Binary semaphore:
-
-| t (ms) | Running | Why |
-| ------ | ------- | --- |
-| 0 | L | takes the lock. starts its loop |
-| 10 | H -> blocks -> L | the lock is held; no owner known, so no inheritance |
-| 20 | M | M (3) > L (2), and M doesn't need the lock |
-| 220 | L | M blocks; L's elapsed time is long past 50 -> exits the loop at once, gives |
-| 220 | H | gets the lock -> wait = 220 - 10 = 210 |
-
-H, the most important task, waited for M, a task that doesn't even use the resource. That's the unbounded part.
-
-2. Mutex:
-
-| t (ms) | Running | Why |
-| ------ | ------- | --- |
-| 0 | L | takes the mutex |
-| 10 | H blocks -> L inherits priority 4 | the kernel knows L owns the mutex |
-| 20 | still L | M (3) < L (now 4), so M stays Ready |
-| 50 | L gives -> drops back to 2 -> H runs | wait = 50 - 10 = 40 |
-| after H | M | runs its 200 ms afterwards |
-
-FreeRTOS mutexes use Priority Inheritance protocol.
-When H blocks on a mutex held by L, L temporarily inherits H's priority, so M can no longer preempt it. L drops back to its priority when it gives the mutex.
-This limits H's wait to the length of L's critical section. It does not prevent deadlock.
-
-3. Conclusion:
-
-With binary semaphore, H (the most important task) waited 210 ms for M, a task that has no business with the lock. With mutex, it waited 40 ms, the remaining length of the task's critical section, which used the resource.
+Each CS-framed transaction, or a unit like load + RTS, is locked as a whole, and the mutex is given back before every `vTaskDelay`. Holding a lock while sleeping would block the other SPI user for no reason.
 
 ## Breadboard circuit
 
@@ -311,104 +238,38 @@ The CANable CAN_H and CAN_L are connected to the MCP2515 CAN_H and CAN_L respect
 
 ## How to run
 
-Clone the repository, navigate to the project directory, and execute the toolchain commands:
-
-```bash
-# Clean previous build artifacts and compile the firmware binary
-make clean
-make all
-
-# Flash the binary to the microcontroller using ST-LINK
-make flash
-
-# Check if the CANable is seen by Linux
-ip link show type can
-
-# Configure and activate a CAN interface with the name can0 
-sudo ip link set can0 up type can bitrate 500000
-
-# use a written Python/python-can decoder to print the frames in human-readable way, print the time since the previous frame, and flag any sequence gap
-python3 decode_frame.py can0
-
-# or
-
-# grant the file "executable" permissions
-chmod +x decode_frame.py
-./decode_frame.py can0
-```
-
-Expected output of decode_frame.py:
-```bash
-seq=242   24.22 degC   1020.27 hPa  dt= 510.7 ms
-seq=243   24.22 degC   1020.21 hPa  dt= 510.8 ms
-seq=244   24.22 degC   1020.21 hPa  dt= 510.9 ms
-seq=245   24.22 degC   1020.25 hPa  dt= 510.5 ms
-seq=246   24.21 degC   1020.18 hPa  dt= 510.4 ms
-seq=247   24.22 degC   1020.21 hPa  dt= 510.3 ms
-seq=248   24.21 degC   1020.20 hPa  dt= 510.6 ms
-seq=249   24.21 degC   1020.20 hPa  dt= 510.5 ms
-seq=250   24.22 degC   1020.24 hPa  dt= 510.5 ms
-seq=251   24.20 degC   1020.17 hPa  dt= 510.5 ms
-seq=252   24.22 degC   1020.18 hPa  dt= 510.5 ms
-seq=253   24.21 degC   1020.23 hPa  dt= 510.5 ms
-seq=254   24.22 degC   1020.18 hPa  dt= 510.5 ms
-seq=255   24.22 degC   1020.21 hPa  dt= 510.4 ms
-seq=  0   24.20 degC   1020.19 hPa  dt= 510.5 ms
-seq=  1   24.20 degC   1020.22 hPa  dt= 510.6 ms
-seq=  2   24.22 degC   1020.18 hPa  dt= 510.5 ms
-seq=  3   24.22 degC   1020.18 hPa  dt= 510.6 ms
-```
-
-In new terminal window or tab:
-```bash
-# Check what name the UART-to-USB adapter has
-ls /dev/ttyUSB* /dev/ttyACM* /dev/serial/by-id/* 2>/dev/null
-
-# Open an UART serial communication session using minicom
-minicom -D /dev/ttyUSB0 -b 115200
-```
-
-Expected output of minicom:
-```bash
-CAN TX ok, seq = 0, temp = 2436, press = 26330712                               
-CAN TX ok, seq = 1, temp = 2437, press = 26330933                               
-CAN TX ok, seq = 2, temp = 2438, press = 26332066                               
-CAN TX ok, seq = 3, temp = 2438, press = 26332288                              
-CAN TX ok, seq = 4, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 5, temp = 2436, press = 26333471                              
-CAN TX ok, seq = 6, temp = 2436, press = 26331171                              
-CAN TX ok, seq = 7, temp = 2436, press = 26333471                              
-logQ wait = 0, sensorTask drops = 0, CanTxTask drops = 0, UART TX drops = 0     
-CAN TX ok, seq = 8, temp = 2436, press = 26330712                              
-CAN TX ok, seq = 9, temp = 2437, press = 26331155                              
-CAN TX ok, seq = 10, temp = 2437, press = 26329775                              
-CAN TX ok, seq = 11, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 12, temp = 2438, press = 26330908                              
-CAN TX ok, seq = 13, temp = 2438, press = 26332288                              
-CAN TX ok, seq = 14, temp = 2438, press = 26330687                              
-CAN TX ok, seq = 15, temp = 2439, press = 26332510                              
-CAN TX ok, seq = 16, temp = 2438, press = 26332288
-```
+Same as the FreeRTOS Sensor Reader + CAN sensor README.
 
 ## Known Limitations
 
-1. No CAN receive path:
-The node only transmits; CAN RX is not implemented. The MCP2515 RX interrupt and the ERRIF fix (clear it unconditionally) are planned for later.
+1. Logging blocks the caller at UART speed.
 
-2. No watchdog:
-A task that hangs, or a peripheral wait without a timeout isn't detected or recovered. In this project there has already been the missing `spi_init`: the whole system went silent. The task watchdog is a futura future enhancement.
+With polling TX, every `log_printf()` costs the caller up to ~9 ms, plus up to 55 ms of waiting for the mutex. The consequence: a slow log call shifts CAN TX's timing enough to abort a frame. A gatekeeper task or a buffered TX would decouple the caller from the UART.
 
-3. No end-to-end protection in the frame:
-There is a seq counter but no CRC. Byte 7 is reserved for a CRC-8 that isn't implemented yet.
+2. Not usable from ISRs.
 
-4. TX result known one period late:
-Check-before-load detects a failed frame only when the next reading arrives (500 ms later). There's no TX complete interrupt.
+A mutex can't be taken in an ISR, so a future CAN RX ISR would need deferred processing.
 
-5. Stack sizes are guessed:
-Every task gets 1 KB. Real usage hasn't been measured, and overflow detection only checks at context switches.
+3. Long lines are truncated.
 
-6. System clock is the HSI RC oscillator:
-Measured about 2 % slow (510 ms on the PC for each "500 ms"), so all MCU timing is only as accurate as an RC oscillator. HSE + PLL is a possible fix.
+The shared buffer is 128 bytes, so anything longer is cut, including its '\n'. Nothing reports the truncation.
 
-7. Only TXB0 is used:
-One frame in flight at a time; the MCP2515's other two TX buffers and its TX priorities aren't used.
+4. Drop counters merge two causes.
+
+A timeout (contention or deadlock) and a negative `vsnprintf` result (a bug) increment the same counter. There's also only one shared `log_printf_holder`, so it only shows the most recent timeout of any caller.
+
+5. The SPI timeout is outdated.
+
+The 200 ms value came from the design where CAN TX logged while holding SPI. After the fix, the real hold is up to 10 ms (estimated), so detection is much slower than it needed.
+
+6. Tick granularity.
+
+All timeouts are whole ticks (1 ms). A short timeout's real length depends on where in the current tick the wait started.
+
+7. The deadlock rule is a convention, not enforced.
+
+"Never take a second lock while holding one" holds because the current code follows it. Nothing in the code stops a future change from breaking it.
+
+8. Priority inheritance only bounds inversion.
+
+A high-priority logger still waits for a full line from a low-priority holder (~9 ms measured).Inheritance stops middle-priority tasks from stretching that, but it can't shorten the hold itself.

@@ -36,6 +36,9 @@
 - Completed the JOURNAL logs for 02.12, 03.12, 05.12 and started for 06.12. 
 - Finished the JOURNAL logs for the Week 31: wrote for 06.12 and 07.12.
 
+**Afternoon:**
+- Wrote the README.md for the Week 31 Print mutex project.
+
 **Evening:**
 
 **Problems encountered:**
