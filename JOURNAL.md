@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-08
+
+**Morning:**
+- Finished what I haven't done the day before: to analyze the Stage 5 of the Week 31.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-07
 
 **Morning:**
