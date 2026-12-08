@@ -34,6 +34,7 @@
 **Morning:**
 - Finished what I haven't done the day before: to analyze the Stage 5 of the Week 31.
 - Completed the JOURNAL logs for 02.12, 03.12, 05.12 and started for 06.12. 
+- Finished the JOURNAL logs for the Week 31: wrote for 06.12 and 07.12.
 
 **Evening:**
 
@@ -51,11 +52,53 @@
 
 **Evening:**
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Printf Mutex - Stage 5: event-group design:**
+*Problems encountered:* The planned 3 bits (logger ready, BMP280 calibrated, MCP2515 initialized) didn't survive the question "can any task run before this is finished?".
 
-**Root cause at the register level:**
--
+*Root cause:*
+- Logger: `log_init()` runs in `main()` before `vTaskStartScheduler()`, so the line order guarantees it.
+- BMP280: nobody depends on it. CAN TX's `xQueueReceive(..., portMAX_DELAY`) already waits for the first reading; the queue is the synchronization.
+- MCP2515: `mcp2515_configure()` runs inside CAN TX, without the SPI mutex, while the status task is already running. A press during boot count read EFLG/TEC/REC mid-configuration. That's a real race.
+
+*Design decision:*
+- Event group, not a semaphore, even for one condition. A semaphore is consumed by the first take; a bit is state that stays set for every check and every waiter.
+- Two bits: `EVENT_GROUP_MCP_READY`/`EVENT_GROUP_MCP_FAILED`. CAN TX sets exactly one after configure. One "finished" bit can't say how it finished, and on a failed configure the chip may be in Configuration mode with cleared contents. `TEC = 0, REC = 0, EFLG = 0x00` would look healthy and be meaningless.
+- Status task: OR wait (`waitForAll = pdFALSE`), `EVENT_GROUP_MCP_WAIT_MS` = 300, branch on the returned bits: READY -> read registers; FAILED -> "MCP2515 not configured"; neither -> "init hasn't finished".
+- No clear-on-exit: the first press would consume the state, and every later press would wrongly report "init hasn't finished". State bits are set once and never cleared by readers; clear-on-exit is for events.
+- Created with `xEventGroupCreateStatic()`, and `event_groups.c` added to SRC.
+
+**FreeRTOS Printf Mutex - Stage 5: implementation bug:**
+*Problems encountered:* The status task took SPI before `xEventGroupWaitBits()`, and only the READY branch gave it back.
+
+*Root cause:*
+- The task blocked up to 300 ms while holding a mutex.
+- On FAILED or timeout it left with SPI held forever, so every CAN TX SPI take would time out and `spi_timeout_counter` would climb endlessly. The init-not-finished test would have triggered exactly this.
+
+*Fix:*
+Wait on the bits first, with no mutex (the event group is its own synchronization). Take SPI only inside READY and give it before printing. FAILED and timeout never touch SPI, so nothing can leak.
+
+**FreeRTOS Printf Mutex - Stage 5: verification of all three branches:**
+*Verification:*
+1. Normal: 11 presses, all printed the three register lines 0 drops, 0 SPI timeouts, 0 failed gives; seq 1 -> 32.
+2. Init not finished (lever: `vTaskDelay(10000)` before `mcp2515_configure()`):
+- Every press during the delay printed "MCP2515 init hasn't finished", `printed - taken = 300` on all 15 presses.
+- The last one at tick 9910; the next press at 10084 read the registers.
+- `spi timeout counter = 0`.
+- One press printed registers at tick 10003, ~3 ms after the bit was set. The task was woken the moment CAN TX set READY, not when its timeout ran out; polling a flag can't do it.
+3. Failed init (lever: `configure_res = MCP_CONFIGURE_ERROR`): every press printed "MCP2515 not configured, printed - taken = 0" (the bit was set since the boot). "CAN TX config fail" every 500 ms. GDB `spi_timeout_counter = 0`.
+
+| Bits at the press | Wait | Result |
+| ----------------- | ---- | ------ |
+| none (init running) | 300 ticks (timeout) | "init hasn't finished" |
+| set while waiting | until set (~3 ms) | registers |
+| already set | 0 ticks | registers / "not configured" |
+
+*Measurements:* Every 300, never 299: both readings come from the tick counter in the same tick, so 1 ms resolution hides any sub-tick spread.
+
+*Problems encountered:* `exti0_counter` jumped 18 -> 40 and `failed gives` 0 -> 20 within ~80 ms: 22 edges from one press.
+
+*Root cause:* The RC filter didn't hold for that press; a slow or partial press produced a noisy edge. It's a hardware observation, out of scope this week, and the counters caught it exactly
+as designed. The first CAN line was seq 19, not 0: during the 10 s delay, `xQueueOverwrite` kept only the newest reading. Expected, not a loss.
 
 # 2026-12-06
 
@@ -80,8 +123,121 @@
 - The SPI mutex covers one CS-framed transaction plus its log call, never a `vTaskDelay`. `load_tx_buffer` + `rts` are locked as one logical unit.
 - Deterministic interleaving: a `vTaskDelay` > 500 ms (CAN TX period) inside the status task's log block, before its SPI take. Thais is a deliberate "block while holding" lever, marked TODO.
 
-**Root cause at the register level:**
--
+**FreeRTOS Printf Mutex - Stage 4: bugs while wiring two mutexes:**
+*Problems encountered:*
+1. CAN TX took SPI every pass and never gave it.
+2. `load_tx_buffer` + `rts` were unlocked.
+3. The status task ignored `log_lock()`'s result.
+4. `log_unlock()` sat inside the SPI-take if.
+5. Side effect in `configASSERT(xSemaphoreGive(...))` again.
+6. The 500 ms lever was equal to the CAN TX period, not longer.
+7. `log_lock()` passed ms as ticks (no `pdMS_TO_TICKS`).
+8. The status line was ~160-200 characters.
+9. The abort path held SPI across `vTaskDelay(xAbortPeriod)`.
+10. An inner `spi_give_result` shadowed the outer one.
+
+*Root cause:*
+1. The second pass self-deadlocks on a non-recursive mutex with `portMAX_DELAY`. It would have looked like "the deadlock" ~1 s after boot without any press.
+3. On lock failuer, `log_printf_locked()` trips the holder assert and `log_unlock()` gives an unowned mutex.
+4. If the SPI take timeout, the log mutex leaks system-wide: the early-exit bug spread across a module boundary.
+7. It only worked because the tick is 1 ms.
+8. Truncated to 127, so TEC/REC/EFLG and the `\n` were lost.
+
+*Fix:* Give SPI on all three CAN TX paths. Lock and unlock only around a successful `log_lock()`. Store give results before asserting. Use a 600 ms lever. Use `pdMS_TO_TICKS` everywhere. Split the status block into three `log_printf_locked()` lines. On the abort path, give SPI before the delay and re-take it for the EFLG read.
+
+**FreeRTOS Printf Mutex - Stage 4: reproducing the deadlock:**
+*Design decision:* `portMAX_DELAY` directly in `log_printf()`'s take (no `pdMS_TO_TICKS` around it) and in the status task's SPI take. `log_lock()` stays at 55 ms: the status task's log take succeeds immediately and isn't part of the cycle.
+
+*Verification:* UART went silent after one press. The sensor task (4) kept running, but it only logs on failure.
+
+GDB holder addresses:
+
+| Mutex | Holder address | Task |
+| ---- | ---- | ---- |
+| log | `0x200014c0` | `xStatusTaskBuffer` |
+| SPI | `0x2000106c` | `xCanTxTaskBuffer` |
+
+Wait-for graph: status -> SPI (held by CAN TX) -> log (held by status).
+
+*Problems encountered:* The first priority reads gave some garbage `268435456`/`4294967295`.
+
+*Root cause:* `(TCB_t *)xCanTxTaskBuffer` casts the struct's contents (the first word, `pxTopOfStack = 0x20001374 <xCanTxStack+692>`) to a pointer. The fix is `((TCB_t *)&xCanTxTaskBuffer)->uxPriority`.
+
+*Prediction vs result:*
+* Prediction: status inherits 3 from CAN TX waiting on the log mutex. CAN TX stays at 3, because its waiter is slower.
+* Result: status base 2, current 3; CAN TX 3/3.
+
+**FreeRTOS Printf Mutex - Stage 4: detecting and diagnosing it:**
+*Calculations:* Longest legitimate SPI hold = CAN TX's 55 ms log wait + ~6 ms "ok" line = approx. 61 ms -> `SPI_TAKE_TIMEOUT_MS` = 200 (x2-3). Rule: an outer mutex held across another mutex's wait needs a longer timeout than that inner wait.
+
+*Design decision:*
+- The status task's SPI timeout prints the mutex name and holder name with `log_printf_locked()`; it still holds the log lock.
+- CAN TX's log timeout can't print (the log is the failed resource). Pattern: record now, report later. `drop[CAN_TX]++` plus `log_printf_holder` (a `static const char *`) holding the name from `pcTaskGetName(xSemaphoreGetMutexHolder(...))`. It's a pointer, not a copy: one atomic word store, valid while the task exists.
+- CAN TX's three SPI takes are finite too, counted in a separate `spi_timeout_counter` (not `drop[]`, which means "log line lost"). On timeout: count and leave the loop immediately. No retry, which would multiply the delay past 500 ms period. No `isLinkDead`, because a busy mutex isn't a dead link.
+
+*Problems encountered:*
+1. `xSemaphoreGetMutexHolder(...)->pcTaskGetName()` gave "incomplete type `struct tskTaskControlBlock`".
+2. Retry logic with a new 3-attempt counter.
+3. After the abort, a failed EFLG take skipped `abort_requested = true` -> the next pass logged a false "CAN TX ok" for an aborted frame.
+4. A failed load + RTS take still set `frame_is_pending`/`prev_reading`->"CAN TX ok" for a frame never on the wire.
+5. Leaving the loop didn't reset `abort_requested`.
+6. Raw `200` (ticks) in three takes.
+7. `%s` given a `TaskHandle_t`.
+
+*Root cause:*
+1. C has no methods, and `TaskHandle_t` is an opaque pointer whose struct is defined only in `tasks.c`. GDB can see inside; application code can't.
+
+* pcTaskGetName(NULL) returns the calling task's name, so a holder that was already released would record CAN TX itself. A NULL check plus "none" is required.
+
+*Fix:*
+* `first_abort = !abort_requested` saved, then `abort_requested = true` right after `bit_modify` (the abort itself).
+* `prev_reading`/`frame_is_pending` set only inside the successful load + RTS take.
+* Reset the flag on every loop exit.
+* `SPI_TAKE_TIMEOUT_MS` through `pdMS_TO_TICKS`.
+* `spi_timeout_counter` on the status line.
+
+*Verification (detect run, 600 ms level, 55/200 ms timeouts):*
+* seq 13 missing -> `log drop CAN TX = 1`
+* `'log.c'::log_printf_holder = "STATUS_TASK"`
+* `spi timeout counter = 0`
+* No "SPI take timeout" line (CAN TX's 55 ms fires first, as predicted)
+* System kept running
+
+A second run gave 2 drops (seq 12-13): the 600 ms hold spans one or two CAN TX periods. `tick = 732` in the first run was another 80-column cut (the second run showed 7083, which first 1 kHz).
+
+**FreeRTOS Printf Mutex - Stage 4: the fix and its proof:**
+*Design decision:* Neither task needs both mutexes at once.
+* Status task: take SPI -> read EFLG/TEC/REC into locals -> give -> then `log_lock()` -> print -> `log_unlock()`.
+* CAN TX: every log call comes after its SPI give.
+
+This breaks the hold-and-wait Coffman condition. A global lock order would break circular wait instead. The rule is "never take a second lock while holding one", which has no order to remember.
+
+*Problems encountered:*
+1. The restructure had a stray `}`.
+2. `log_unlock()` ran on paths that never locked.
+3. The SPI-timeout branch called `log_printf_locked()` without the lock.
+4. The 600 ms delay now sat before the SPI take, holding nothing.
+5. My "drops stop rising" assumption was wrong.
+
+*Root cause:*
+4. A delay that holds no mutex stresses nothing.
+5. A 600 ms log hold makes CAN TX's 55 ms take drop from plain contention, cycle or not. The drop counter can't tell a fixed deadlock from a long hold.
+
+*Fix:*
+* Unlock only inside a successful lock.
+* Use plain `log_printf()` for the single timeout line.
+* Level between `log_lock()` and the prints.
+* Proof = the reproduce build (both waits infinite) no longer hanging.
+
+*Verification:* Infinite-wait buld, 7 presses: no hang, 0 drops, no seq gaps. A press inside the 600 ms window was stored (two blocks at tick 11006/11627) and one was lost (`failed gives = 1`). After removing the level and restoring the timeouts: 6 presses (two ~400 ms apart), 0 drops, 0 SPI timeouts, 0 failed gives, seq 2 -> 45 continuous.
+
+*Measurements (side finding):*
+"CAN TX error" at seq 22, 27, 36 with EFLG = 0x00, each right after the status block.
+
+1. CAN TX waited up to 600 ms for the log mutex.
+2. Meanwhile the 1-slot queue got a new reading.
+3. After loading + RTS, `xQueueReceive` returned at once.
+4. TXREQ was checked µs after RTS, before a 222 µs frame could finish, so it aborted a real frame.
 
 # 2026-12-05
 
