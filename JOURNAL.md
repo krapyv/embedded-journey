@@ -36,6 +36,7 @@
 - Started learning the task notifications: how they replaces the binary semaphores for one-receiver tasks, the pending notifications that are remembered etc.
 
 **Evening:**
+- Finished the theory: task notifications, deferred interrupt processing, benchmark theory.
 
 **Problems encountered:**
 - (None today) etc
