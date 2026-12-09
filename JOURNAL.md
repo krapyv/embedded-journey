@@ -33,6 +33,7 @@
 
 **Morning:**
 - Done with Week 31's theory. The Week is finished.
+- Started learning the task notifications: how they replaces the binary semaphores for one-receiver tasks, the pending notifications that are remembered etc.
 
 **Evening:**
 
