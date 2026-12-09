@@ -37,6 +37,7 @@
 
 **Evening:**
 - Finished the theory: task notifications, deferred interrupt processing, benchmark theory.
+- Started deriving the Stage 0 of the practical project: design.
 
 **Problems encountered:**
 - (None today) etc
