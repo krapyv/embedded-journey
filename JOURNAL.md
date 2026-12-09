@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-09
+
+**Morning:**
+- Done with Week 31's theory. The Week is finished.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-08
 
 **Morning:**
