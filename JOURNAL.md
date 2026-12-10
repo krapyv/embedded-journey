@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-10
+
+**Morning:**
+- Continued deriving the Stage 1 of the project: priority table, deadlines of the tasks, implementation details etc.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-09
 
 **Morning:**
