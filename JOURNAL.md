@@ -36,6 +36,8 @@
 - Updated the MCP2515 driver and now fixing all affected projects.
 
 **Evening:**
+- Updated the mcp2515 driver callers.
+- Started implementing the Stage 1: the happy path (one command, one reply).
 
 **Problems encountered:**
 - (None today) etc
