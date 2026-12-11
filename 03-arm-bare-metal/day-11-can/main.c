@@ -224,8 +224,29 @@ return 0;
 }
 */
 
+void Override_EXTI15_10_IRQHandler(uint32_t pr_reg)
+{
+    // the MCP2515 CAN interrupt can be triggered once the message was received in RXB0 or RXB1
+    // the CANable connected to the laptop acts as the second CAN node which sends the frames
+
+    // first of all, we need to know which exactly EXTI line caused the ISR to enter
+    // EXTI Line 15 corresponds with EXIT_PR bit 15 set to 1
+
+    if (pr_reg & (1UL << 15U))
+    {
+        can_int_flag = 1;
+
+        // clear the bit 15 in EXTI_PR
+        EXTI->PR = (1 << 15); // write-1-to-clear
+                              // set the flag to 1
+                              // INT line dropped to 0 and caused the interrupt
+    }
+}
+
 int main(void)
 {
+    MCP2515_Register_Callback(Override_EXTI15_10_IRQHandler);
+
     SysTick_Init(SYSTICK_FREQUENCY_16MHZ);
     spi_init(SPI_BR_8);
 

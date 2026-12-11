@@ -85,7 +85,7 @@ uint8_t can_buf[20];
 
 volatile uint16_t crc_res;
 
-void Override_EXTI15_10_IRQHandler(void)
+void Override_EXTI15_10_IRQHandler(uint32_t pr_reg)
 {
     can_previous_interrupt = DWT->CYCCNT;
     // the MCP2515 CAN interrupt can be triggered once the message was received in RXB0 or RXB1
@@ -94,12 +94,9 @@ void Override_EXTI15_10_IRQHandler(void)
     // first of all, we need to know which exactly EXTI line caused the ISR to enter
     // EXTI Line 15 corresponds with EXIT_PR bit 15 set to 1
 
-    if (EXTI->PR & (1 << 15))
+    if (pr_reg & (1UL << 15U))
     {
-        // clear the bit 15 in EXTI_PR
-        EXTI->PR = (1 << 15); // write-1-to-clear
-        // set the flag to 1
-        // INT line dropped to 0 and caused the interrupt
+        can_int_flag = 1;
 
         uint8_t can_int_rx0_header[5];
         uint8_t can_int_rx0_payload[8];

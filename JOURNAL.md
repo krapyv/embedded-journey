@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-11
+
+**Morning:**
+- Finished the Stage 1: the design for the project Week 32.
+- Updated the MCP2515 driver and now fixing all affected projects.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-10
 
 **Morning:**

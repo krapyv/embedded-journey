@@ -17,7 +17,6 @@
 I2C_HandleTypeDef hi2c;
 static BMP280_HandleTypeDef hbmp;
 
-volatile uint8_t can_int_flag = 0;
 volatile uint8_t can_bus_off = 0;
 volatile uint8_t can_intf_stuck = 0;
 
