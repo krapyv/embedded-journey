@@ -624,10 +624,7 @@ void main(void)
     hi2c.stop_hits = 0;
     hi2c.start_pending_hits = 0;
 
-    BMP280_HandleTypeDef hbmp = {
-        .hi2c = &hi2c,
-        .slave_addr = BMP280_I2C_ADDR,
-        .isInitialized = 0};
+    BMP280_HandleTypeDef hbmp;
 
     BMP280_Ctrl_Meas_t meas = {
         .osrs_p = BMP280_OSRS_P_OVRSMP_1,
@@ -636,9 +633,12 @@ void main(void)
 
     // peripherals init
     I2C_Init();
+    BMP280_Status_t configure_res = BMP280_Configure(&hbmp, &hi2c, BMP280_I2C_ADDR, meas);
 
-    hbmp.state = BMP280_STATE_INIT;
-
+    if (configure_res != BMP280_OK)
+    {
+        halt_init();
+    }
     // BMP280
 
     while (1)
@@ -692,105 +692,11 @@ void main(void)
 
         I2C_Process();
 
-        BMP280_Status_t status_res;
-        switch (hbmp.state)
+        BMP280_ProcessState_t process_res = BMP280_Process(&hbmp);
+
+        if ((process_res == BMP280_PROCESS_IDLE) || (process_res == BMP280_PROCESS_READY))
         {
-        case BMP280_STATE_IDLE:
-            break;
-        case BMP280_STATE_INIT:
-            status_res = BMP280_Init(&hbmp, meas);
-
-            if (status_res == BMP280_ERR_CHIP_ID)
-            {
-                // wrong id = wrong device
-                enter_error(&hbmp, BMP280_STATE_FAULT, hbmp.state, status_res);
-            }
-            else if (status_res != BMP280_OK)
-            {
-                enter_error(&hbmp, BMP280_STATE_ERROR, hbmp.state, status_res);
-            }
-            break;
-        case BMP280_STATE_READ_CALIBRATION:
-            status_res = BMP280_ReadCalibration(&hbmp);
-            if (status_res != BMP280_OK)
-            {
-                enter_error(&hbmp, BMP280_STATE_ERROR, hbmp.state, status_res);
-            }
-            break;
-        case BMP280_STATE_RECONSTRUCT_CALIBRATION:
-            BMP280_ReconstructCalibration(&hbmp);
-            break;
-        case BMP280_STATE_CTRL_MEAS:
-            status_res = BMP280_WriteCtrlMeas(&hbmp);
-            if (status_res != BMP280_OK)
-            {
-                enter_error(&hbmp, BMP280_STATE_ERROR, hbmp.state, status_res);
-            }
-            break;
-        case BMP280_STATE_MEASURING:
-            status_res = BMP280_Measuring(&hbmp);
-            if (status_res != BMP280_OK)
-            {
-                enter_error(&hbmp, BMP280_STATE_ERROR, hbmp.state, status_res);
-            }
-            break;
-        case BMP280_STATE_READ_MEASURAMENTS:
-            status_res = BMP280_ReadMeasurements(&hbmp);
-            if (status_res != BMP280_OK)
-            {
-                enter_error(&hbmp, BMP280_STATE_ERROR, hbmp.state, status_res);
-            }
-            break;
-        case BMP280_STATE_RECONSTRUCT_MEASURAMENTS:
-            BMP280_ReconstructMeasurements(&hbmp);
-            break;
-        case BMP280_STATE_COMPENSATE:
-            BMP280_CalculateData(&hbmp);
-            break;
-        case BMP280_STATE_READY:
-            // printf("Temp: %" PRId32 " degC | Press: %" PRIu32 " hPa\r\n", hbmp.temp_value / 100, hbmp.press_value / 256 / 100);
-            // fflush(stdout);
-
-            // printf("start_pending_hits: %d | sb_hits: %d\r\n", hi2c.start_pending_hits, hi2c.sb_hits);
-
-            hbmp.request_status = BMP280_REQUEST_NONE;
-            hbmp.retries = 0;
-            hbmp.measure_start_tick = 0;
-            hbmp.measure_start_tick_status = BMP280_START_TICK_NEVER_CAPTURED;
-            // BMP start measurements
-            hbmp.state = BMP280_STATE_CTRL_MEAS;
-
-            break;
-        case BMP280_STATE_ERROR:
-            if (hbmp.retries >= 3)
-            {
-                // the counter is exhausted
-                hbmp.state = BMP280_STATE_FAULT;
-                break;
-            }
-
-            if (hbmp.hi2c->state == I2C_STATE_IDLE)
-            {
-                hbmp.retries++;
-
-                if (hbmp.isInitialized == 0)
-                {
-                    hbmp.state = BMP280_STATE_INIT;
-                }
-                else
-                {
-                    // begin a transaction from the beginning (Calibration is read once at the very beginning, so omit the state)
-                    hbmp.state = BMP280_STATE_CTRL_MEAS;
-                }
-            }
-
-            break;
-        case BMP280_STATE_FAULT:
-            hbmp.state = BMP280_STATE_DEAD;
-            break;
-
-        case BMP280_STATE_DEAD:
-            break;
+            (void)BMP280_StartMeasurement(&hbmp);
         }
     }
 }

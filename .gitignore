@@ -3,3 +3,4 @@
 *.swp
 *.map
 compile_commands.json
+build_logs/

@@ -1,6 +1,7 @@
 #include <memory.h>
 #include <stdio.h>
 #include "app_config.h"
+#include "core_cm4.h"
 #include "mcp2515.h"
 #include "systick.h"
 #include "uart.h"

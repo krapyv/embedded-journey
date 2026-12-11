@@ -235,11 +235,6 @@ void Override_EXTI15_10_IRQHandler(uint32_t pr_reg)
     if (pr_reg & (1UL << 15U))
     {
         can_int_flag = 1;
-
-        // clear the bit 15 in EXTI_PR
-        EXTI->PR = (1 << 15); // write-1-to-clear
-                              // set the flag to 1
-                              // INT line dropped to 0 and caused the interrupt
     }
 }
 
