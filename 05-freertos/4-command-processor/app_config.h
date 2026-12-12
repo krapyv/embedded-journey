@@ -6,7 +6,7 @@
 /* UART2 CONFIGURATION */
 
 // select active mode for the project
-#define TARGET_UART_MODE UART_MODE_TX_ONLY
+#define TARGET_UART_MODE UART_MODE_TX_POLL_RX_IRQ
 
 // ring buffer size
 #define UART_RX_RING_BUFFER_SIZE 1024U

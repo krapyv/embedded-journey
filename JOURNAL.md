@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-12
+
+**Morning:**
+- Containued implementing the Stage 2: one command, one reply.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-11
 
 **Morning:**
@@ -37,7 +50,7 @@
 
 **Evening:**
 - Updated the mcp2515 driver callers.
-- Started implementing the Stage 1: the happy path (one command, one reply).
+- Started implementing the Stage 2: the happy path (one command, one reply).
 
 **Problems encountered:**
 - (None today) etc

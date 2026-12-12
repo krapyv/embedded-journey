@@ -23,7 +23,7 @@ BIN = program.bin
 all: $(BIN)
 
 # Link: .c and .s -> .elf
-$(ELF): $(SRC) $(CONFIG)/FreeRTOSConfig.h
+$(ELF): $(SRC) $(CONFIG)/FreeRTOSConfig.h app_config.h
 	$(CC) $(CFLAGS) $(INCLUDES) $(LDFLAGS) $(SRC) -o $(ELF)
 
 # Convert: .elf -> .bin
