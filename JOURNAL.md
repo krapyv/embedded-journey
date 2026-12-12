@@ -35,6 +35,7 @@
 - Containued implementing the Stage 2: one command, one reply.
 
 **Evening:**
+- Wrote a Linkedin post about that BASEPRI situation.
 
 **Problems encountered:**
 - (None today) etc
