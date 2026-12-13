@@ -31,9 +31,12 @@ static StackType_t xCommandStack[STACK_TASK_DEPTH];
 // task handle
 static TaskHandle_t xCommandHandle;
 
+static uint32_t bad_cmd_lines = 0;
+static uint32_t lines_handled = 0;
+
 void custom_usart2_isr_hook(bool stored, uint8_t byte)
 {
-    if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED)
+    if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
     {
         return;
     }
@@ -60,16 +63,65 @@ void vCommandTask(void *pvParameters)
 
     uint32_t notification_val;
 
+    // command buffer
+    static uint8_t command_buffer[CMD_LINE_BUFFER];
+
+    uint8_t buffer_idx = 0;
+
+    bool line_too_long = false;
+
     for (;;)
     {
-
         xTaskNotifyWaitIndexed(CMD_NOTIFY_INDEX, 0, CMD_NOTIFY_LINE | CMD_NOTIFY_OVERFLOW, &notification_val, portMAX_DELAY);
 
         // process events
         if ((notification_val & CMD_NOTIFY_LINE) != 0)
         {
-            // print
-            log_printf((uint8_t)LOG_COMMAND_ID, "woken\n");
+            uint8_t cmd_byte;
+
+            for (;;)
+            {
+                bool pop_result = usart2_rx_pop(&cmd_byte);
+
+                if (!pop_result)
+                {
+                    break;
+                }
+
+                if ((cmd_byte == '\n') || (cmd_byte == '\r'))
+                {
+                    if (line_too_long)
+                    {
+                        log_printf((uint8_t)LOG_COMMAND_ID, "ERR too long\n");
+                    }
+                    else
+                    {
+                        if (buffer_idx != 0)
+                        {
+                            lines_handled++;
+                            command_buffer[buffer_idx] = '\0';
+                            log_printf((uint8_t)LOG_COMMAND_ID, "%s\n", command_buffer);
+                        }
+                    }
+                    buffer_idx = 0;
+                    line_too_long = false;
+                    continue;
+                }
+
+                if (line_too_long)
+                {
+                    continue;
+                }
+
+                if (buffer_idx == (CMD_LINE_BUFFER - 1))
+                {
+                    line_too_long = true;
+                    bad_cmd_lines++;
+                    continue;
+                }
+
+                command_buffer[buffer_idx++] = cmd_byte;
+            }
         }
         if ((notification_val & CMD_NOTIFY_OVERFLOW) != 0)
         {

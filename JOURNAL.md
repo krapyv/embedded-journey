@@ -34,6 +34,9 @@
 **Morning:**
 - Continued implementing the Stage 2: finished the Step 2 - the terminator wakes the task.
 
+**Afternoon:**
+- Implemented the Step 3: get the line out. 
+
 **Evening:**
 
 **Problems encountered:**
