@@ -6,6 +6,7 @@
 #include "i2c.h"
 #include "log.h"
 #include "bmp280.h"
+#include "cmd_tokenizer.h"
 #include "queue.h"
 #include "task.h"
 #include "semphr.h"
@@ -64,7 +65,9 @@ void vCommandTask(void *pvParameters)
     uint32_t notification_val;
 
     // command buffer
-    static uint8_t command_buffer[CMD_LINE_BUFFER];
+    static char command_buffer[CMD_LINE_BUFFER];
+    char *tokens[CMD_MAX_TOKENS];
+    uint8_t found_tokens = 0;
 
     uint8_t buffer_idx = 0;
 
@@ -100,6 +103,7 @@ void vCommandTask(void *pvParameters)
                         {
                             lines_handled++;
                             command_buffer[buffer_idx] = '\0';
+                            CMD_Tokenizer_Status tokenizer_res = cmd_tokenizer(command_buffer, tokens, CMD_MAX_TOKENS, &found_tokens);
                             log_printf((uint8_t)LOG_COMMAND_ID, "%s\n", command_buffer);
                         }
                     }
@@ -120,7 +124,7 @@ void vCommandTask(void *pvParameters)
                     continue;
                 }
 
-                command_buffer[buffer_idx++] = cmd_byte;
+                command_buffer[buffer_idx++] = (char)cmd_byte;
             }
         }
         if ((notification_val & CMD_NOTIFY_OVERFLOW) != 0)

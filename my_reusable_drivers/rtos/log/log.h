@@ -9,7 +9,7 @@
 #endif
 
 #ifndef LOG_APP_IDS_DEFINED
-#error "Define the Log_ID enum (ending in LOG_ID_COUNT) and LOG_APP_IDS_DEFINED in app_config.h
+#error "Define the Log_ID enum (ending in LOG_ID_COUNT) and LOG_APP_IDS_DEFINED in app_config.h"
 #endif
 
 #ifndef LOG_PRINTF_TAKE_TIMEOUT_MS

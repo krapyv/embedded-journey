@@ -42,6 +42,8 @@
 #define CMD_NOTIFY_LINE 0x01U
 #define CMD_NOTIFY_OVERFLOW 0x02U
 
+#define CMD_MAX_TOKENS 4U
+
 typedef enum
 {
     LOG_COMMAND_ID = 0,

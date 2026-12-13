@@ -38,6 +38,7 @@
 - Implemented the Step 3: get the line out. 
 
 **Evening:**
+- Implementing the Step 4: parse, and run one command.
 
 **Problems encountered:**
 - (None today) etc
