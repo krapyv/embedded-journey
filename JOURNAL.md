@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-13
+
+**Morning:**
+- Continued implementing the Stage 2: finished the Step 2 - the terminator wakes the task.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-12
 
 **Morning:**

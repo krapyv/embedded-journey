@@ -33,6 +33,24 @@
 
 #define STACK_TASK_DEPTH 256U
 
+// notify indices
+#define CMD_NOTIFY_INDEX 1U
+
+// task notification bits
+#define CMD_NOTIFY_LINE 0x01U
+#define CMD_NOTIFY_OVERFLOW 0x02U
+
+typedef enum
+{
+    LOG_COMMAND_ID = 0,
+    LOG_BLINK_ID,
+    LOG_SENSOR_ID,
+    LOG_CAN_ID,
+    LOG_ID_COUNT
+} Log_ID;
+
+#define LOG_APP_IDS_DEFINED 1U
+
 // event group
 #define EVENT_GROUP_MCP_READY (1U << 1U)
 #define EVENT_GROUP_MCP_FAILED (1U << 0U)
