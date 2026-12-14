@@ -84,4 +84,24 @@ typedef enum
 // — so 8 Tq × 250ns = 2µs per bit = 500 kbit/s, and the sample point lands after
 // SyncSeg+PropSeg+PS1 = 6 of the 8 Tq, i.e. 75% into the bit.
 
+/* handler */
+typedef enum
+{
+    CMD_OK = 0,
+    CMD_BAD_ARGS
+} CMD_Status_t;
+
+// handler signature
+typedef CMD_Status_t (*cmd_handler_t)(uint8_t argc, char *argv[]);
+
+// entry struct
+typedef struct
+{
+    const char *name;
+    cmd_handler_t handler;
+    uint8_t min_args;
+    uint8_t max_args;
+    const char *help;
+} CMD_Entry_t;
+
 #endif // APP_CONFIG_H

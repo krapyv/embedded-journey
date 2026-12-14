@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-14
+
+**Morning:**
+- Finished the Step 4: parse, and run one command.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-13
 
 **Morning:**

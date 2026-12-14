@@ -11,6 +11,7 @@
 #include "task.h"
 #include "semphr.h"
 #include <stdio.h>
+#include <string.h>
 
 I2C_HandleTypeDef hi2c;
 static BMP280_HandleTypeDef hbmp;
@@ -35,6 +36,35 @@ static TaskHandle_t xCommandHandle;
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
 
+// forward declaration
+static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
+
+// lookup table
+static const CMD_Entry_t cmd_table[] = {
+    {"help", help_handler, 0U, 0U, "lists all available commands"}};
+
+static CMD_Status_t help_handler(uint8_t argc, char *argv[])
+{
+    // help does not have any arguments
+    configASSERT(argc == 0);
+    (void)argv;
+
+    // lock timeout already counted in drop[] by log_lock
+    if (log_lock(LOG_COMMAND_ID) == pdTRUE)
+    {
+        uint8_t table_size = sizeof(cmd_table) / sizeof(cmd_table[0]);
+
+        for (uint8_t i = 0; i < table_size; i++)
+        {
+            const CMD_Entry_t *entry = &cmd_table[i];
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "%s  %s\n", entry->name, entry->help);
+        }
+        log_unlock();
+    }
+
+    return CMD_OK;
+}
+
 void custom_usart2_isr_hook(bool stored, uint8_t byte)
 {
     if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
@@ -58,6 +88,66 @@ void custom_usart2_isr_hook(bool stored, uint8_t byte)
     portYIELD_FROM_ISR(woken);
 }
 
+static void cmd_err_output(const char *output)
+{
+    log_printf((uint8_t)LOG_COMMAND_ID, "%s\n", output);
+}
+
+static void cmd_process_line(char *line)
+{
+    char *tokens[CMD_MAX_TOKENS];
+    uint8_t found_tokens = 0;
+
+    CMD_Tokenizer_Status tokenizer_res = cmd_tokenizer(line, tokens, CMD_MAX_TOKENS, &found_tokens);
+
+    if (found_tokens == 0)
+    {
+        return;
+    }
+
+    lines_handled++;
+
+    if (tokenizer_res == CMD_TOKENIZER_TOKEN_OVERFLOW)
+    {
+        cmd_err_output("ERR args");
+        return;
+    }
+
+    uint8_t table_size = sizeof(cmd_table) / sizeof(cmd_table[0]);
+
+    const CMD_Entry_t *entry = NULL;
+    for (uint8_t i = 0; i < table_size; i++)
+    {
+        int cmp_res = strcmp(tokens[0], cmd_table[i].name);
+
+        if (cmp_res == 0)
+        {
+            entry = &cmd_table[i];
+            break;
+        }
+    }
+
+    if (entry == NULL)
+    {
+        cmd_err_output("ERR unknown");
+        return;
+    }
+
+    uint8_t legit_args = found_tokens - 1;
+    if ((legit_args < entry->min_args) || (legit_args > entry->max_args))
+    {
+        cmd_err_output("ERR args");
+        return;
+    }
+
+    if (entry->handler(legit_args, &tokens[1]) != CMD_OK)
+    {
+        cmd_err_output("ERR args");
+    }
+
+    return;
+}
+
 void vCommandTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -66,8 +156,6 @@ void vCommandTask(void *pvParameters)
 
     // command buffer
     static char command_buffer[CMD_LINE_BUFFER];
-    char *tokens[CMD_MAX_TOKENS];
-    uint8_t found_tokens = 0;
 
     uint8_t buffer_idx = 0;
 
@@ -101,10 +189,8 @@ void vCommandTask(void *pvParameters)
                     {
                         if (buffer_idx != 0)
                         {
-                            lines_handled++;
                             command_buffer[buffer_idx] = '\0';
-                            CMD_Tokenizer_Status tokenizer_res = cmd_tokenizer(command_buffer, tokens, CMD_MAX_TOKENS, &found_tokens);
-                            log_printf((uint8_t)LOG_COMMAND_ID, "%s\n", command_buffer);
+                            cmd_process_line(command_buffer);
                         }
                     }
                     buffer_idx = 0;
