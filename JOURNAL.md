@@ -41,6 +41,7 @@
 - Finished the Step 5e: the ISR overflow and 5f: the burst test. Part A is done.
 
 **Evening:**
+- Started implementing the Part B: the benchmark test.
 
 **Problems encountered:**
 - (None today) etc
