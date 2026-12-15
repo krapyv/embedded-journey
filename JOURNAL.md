@@ -35,6 +35,9 @@
 - Incorporated the CAN, sensor and LED tasks to the project in Step 5a.
 - Finished the Step 5b: LED task.
 
+**Afternoon:**
+- Finished the Step 5c: rate for Sensor task.
+
 **Evening:**
 
 **Problems encountered:**

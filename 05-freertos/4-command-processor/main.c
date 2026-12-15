@@ -72,6 +72,7 @@ static StaticSemaphore_t xSPISemaphoreBuffer;
 // task handle
 static TaskHandle_t xCommandHandle;
 static TaskHandle_t xBlinkHandle;
+static TaskHandle_t xSensorHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
@@ -81,11 +82,13 @@ static uint32_t spi_timeout_counter = 0;
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t blink_handler(uint8_t argc, char *argv[]);
+static CMD_Status_t rate_handler(uint8_t argc, char *argv[]);
 
 // lookup table
 static const CMD_Entry_t cmd_table[] = {
     {"help", help_handler, 0U, 0U, "lists all available commands"},
-    {"led", blink_handler, 1U, 1U, "<half_ms> - changes the blink half-period"}};
+    {"led", blink_handler, 1U, 1U, "<half_ms> - changes the blink half-period"},
+    {"rate", rate_handler, 1U, 1U, "<period_ms> - changers the sensor's period"}};
 
 static CMD_Status_t help_handler(uint8_t argc, char *argv[])
 {
@@ -123,6 +126,24 @@ static CMD_Status_t blink_handler(uint8_t argc, char *argv[])
     }
 
     (void)xTaskNotifyIndexed(xBlinkHandle, BLINK_NOTIFY_INDEX, new_blink_val, eSetValueWithOverwrite);
+
+    return CMD_OK;
+}
+
+static CMD_Status_t rate_handler(uint8_t argc, char *argv[])
+{
+    configASSERT(argc == 1);
+
+    uint32_t new_rate_val = 0;
+
+    bool parse_result = parse_u32(argv[0], (uint32_t)SENSOR_MS_MIN, (uint32_t)SENSOR_MS_MAX, &new_rate_val);
+
+    if (!parse_result)
+    {
+        return CMD_BAD_ARGS;
+    }
+
+    (void)xTaskNotifyIndexed(xSensorHandle, SENSOR_NOTIFY_INDEX, new_rate_val, eSetValueWithOverwrite);
 
     return CMD_OK;
 }
@@ -521,7 +542,7 @@ void vSensorTask(void *pvParameters)
 {
     (void)pvParameters;
     TickType_t xLastMainWakeTime, xLastSubWakeTime;
-    const TickType_t xMainPeriod = pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS);
+    TickType_t xMainPeriod = pdMS_TO_TICKS(SENSOR_TASK_PERIOD_MS);
     const TickType_t xSubPeriod = pdMS_TO_TICKS(2);
 
     BMP280_ProcessState_t process_res;
@@ -551,11 +572,19 @@ void vSensorTask(void *pvParameters)
     xLastMainWakeTime = xTaskGetTickCount();
 
     uint32_t counter = 0;
+    uint32_t sensor_notification_value = 0;
 
     // the loop that defines the task behavior
     for (;;)
     {
         process_res = BMP280_PROCESS_FAILED;
+
+        BaseType_t wait_res = xTaskNotifyWaitIndexed(SENSOR_NOTIFY_INDEX, 0x00, ULONG_MAX, &sensor_notification_value, 0U);
+
+        if (wait_res == pdTRUE)
+        {
+            xMainPeriod = pdMS_TO_TICKS(sensor_notification_value);
+        }
         if (!isInitFailed)
         {
 
@@ -671,7 +700,7 @@ int main(void)
 
     // tasks creation
 
-    TaskHandle_t xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
+    xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
     configASSERT(xSensorHandle);
 
     TaskHandle_t xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
