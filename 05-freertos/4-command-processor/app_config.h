@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "sensor_reading.h"
 /* UART2 CONFIGURATION */
 
 // select active mode for the project

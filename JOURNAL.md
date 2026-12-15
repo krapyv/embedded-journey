@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-15
+
+**Morning:**
+- Incorporated the CAN, sensor and LED tasks to the project in Step 5a.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-14
 
 **Morning:**
