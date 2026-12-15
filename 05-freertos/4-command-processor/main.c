@@ -76,6 +76,8 @@ static TaskHandle_t xSensorHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
+static volatile uint32_t rx_bytes = 0;
+static volatile uint32_t ring_buffer_full = 0;
 
 static uint32_t spi_timeout_counter = 0;
 
@@ -83,12 +85,14 @@ static uint32_t spi_timeout_counter = 0;
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t blink_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t rate_handler(uint8_t argc, char *argv[]);
+static CMD_Status_t stats_handler(uint8_t argc, char *argv[]);
 
 // lookup table
 static const CMD_Entry_t cmd_table[] = {
     {"help", help_handler, 0U, 0U, "lists all available commands"},
     {"led", blink_handler, 1U, 1U, "<half_ms> - changes the blink half-period"},
-    {"rate", rate_handler, 1U, 1U, "<period_ms> - changers the sensor's period"}};
+    {"rate", rate_handler, 1U, 1U, "<period_ms> - changes the sensor's period"},
+    {"stats", stats_handler, 0U, 0U, "- prints RX/line/error counters"}};
 
 static CMD_Status_t help_handler(uint8_t argc, char *argv[])
 {
@@ -148,6 +152,26 @@ static CMD_Status_t rate_handler(uint8_t argc, char *argv[])
     return CMD_OK;
 }
 
+static CMD_Status_t stats_handler(uint8_t argc, char *argv[])
+{
+    configASSERT(argc == 0);
+    (void)argv;
+
+    if (log_lock((uint8_t)LOG_COMMAND_ID) == pdTRUE)
+    {
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "RX bytes: %lu\n", rx_bytes);
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Lines handled: %lu\n", lines_handled);
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Overrun count: %lu\n", usart2_get_ore_count());
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Frame-error count: %lu\n", usart2_get_fe_count());
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Ring-buffer-full count: %lu\n", ring_buffer_full);
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Bad-line count: %lu\n", bad_cmd_lines);
+
+        log_unlock();
+    }
+
+    return CMD_OK;
+}
+
 void custom_usart2_isr_hook(bool stored, uint8_t byte)
 {
     if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED)
@@ -157,9 +181,12 @@ void custom_usart2_isr_hook(bool stored, uint8_t byte)
 
     BaseType_t woken = pdFALSE;
 
+    rx_bytes++;
     if (!stored)
     {
         // overflow
+        ring_buffer_full++;
+
         xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_OVERFLOW, eSetBits, &woken);
     }
 

@@ -37,6 +37,7 @@
 
 **Afternoon:**
 - Finished the Step 5c: rate for Sensor task.
+- Finished the Step 5d: stats.
 
 **Evening:**
 
