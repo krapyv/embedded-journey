@@ -180,6 +180,7 @@ void custom_usart2_isr_hook(bool stored, uint8_t byte)
     }
 
     BaseType_t woken = pdFALSE;
+    static bool current_discarded = false;
 
     rx_bytes++;
     if (!stored)
@@ -187,12 +188,25 @@ void custom_usart2_isr_hook(bool stored, uint8_t byte)
         // overflow
         ring_buffer_full++;
 
-        xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_OVERFLOW, eSetBits, &woken);
+        if (!current_discarded)
+        {
+            current_discarded = true;
+        }
+
+        // xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_OVERFLOW, eSetBits, &woken);
     }
 
     if ((byte == '\n') || (byte == '\r'))
     {
-        xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_LINE, eSetBits, &woken);
+        if (current_discarded)
+        {
+            xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_OVERFLOW, eSetBits, &woken);
+            current_discarded = false;
+        }
+        else
+        {
+            xTaskNotifyIndexedFromISR(xCommandHandle, CMD_NOTIFY_INDEX, CMD_NOTIFY_LINE, eSetBits, &woken);
+        }
     }
 
     portYIELD_FROM_ISR(woken);
@@ -313,6 +327,22 @@ void vCommandTask(void *pvParameters)
         xTaskNotifyWaitIndexed(CMD_NOTIFY_INDEX, 0, CMD_NOTIFY_LINE | CMD_NOTIFY_OVERFLOW, &notification_val, portMAX_DELAY);
 
         // process events
+        if ((notification_val & CMD_NOTIFY_OVERFLOW) != 0)
+        {
+            uint32_t n = usart2_rx_used_space();
+
+            for (uint32_t i = 0; i < n; i++)
+            {
+                uint8_t byte;
+                (void)usart2_rx_pop(&byte);
+                (void)byte;
+            }
+            log_printf((uint8_t)LOG_COMMAND_ID, "%s\n", "ERR too long");
+            bad_cmd_lines++;
+
+            buffer_idx = 0;
+            line_too_long = false;
+        }
         if ((notification_val & CMD_NOTIFY_LINE) != 0)
         {
             uint8_t cmd_byte;
@@ -359,9 +389,6 @@ void vCommandTask(void *pvParameters)
 
                 command_buffer[buffer_idx++] = (char)cmd_byte;
             }
-        }
-        if ((notification_val & CMD_NOTIFY_OVERFLOW) != 0)
-        {
         }
     }
 }

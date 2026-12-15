@@ -38,6 +38,7 @@
 **Afternoon:**
 - Finished the Step 5c: rate for Sensor task.
 - Finished the Step 5d: stats.
+- Finished the Step 5e: the ISR overflow and 5f: the burst test. Part A is done.
 
 **Evening:**
 
