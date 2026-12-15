@@ -7,12 +7,14 @@
 #include "log.h"
 #include "bmp280.h"
 #include "led.h"
+#include "utils.h"
 #include "cmd_tokenizer.h"
 #include "queue.h"
 #include "task.h"
 #include "semphr.h"
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
 static LED_HandleTypeDef ledHandlePA1 = {
     .pin = 1,
@@ -69,6 +71,7 @@ static StaticSemaphore_t xSPISemaphoreBuffer;
 
 // task handle
 static TaskHandle_t xCommandHandle;
+static TaskHandle_t xBlinkHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
@@ -77,10 +80,12 @@ static uint32_t spi_timeout_counter = 0;
 
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
+static CMD_Status_t blink_handler(uint8_t argc, char *argv[]);
 
 // lookup table
 static const CMD_Entry_t cmd_table[] = {
-    {"help", help_handler, 0U, 0U, "lists all available commands"}};
+    {"help", help_handler, 0U, 0U, "lists all available commands"},
+    {"led", blink_handler, 1U, 1U, "<half_ms> - changes the blink half-period"}};
 
 static CMD_Status_t help_handler(uint8_t argc, char *argv[])
 {
@@ -100,6 +105,24 @@ static CMD_Status_t help_handler(uint8_t argc, char *argv[])
         }
         log_unlock();
     }
+
+    return CMD_OK;
+}
+
+static CMD_Status_t blink_handler(uint8_t argc, char *argv[])
+{
+    configASSERT(argc == 1);
+
+    uint32_t new_blink_val = 0;
+
+    bool parse_result = parse_u32(argv[0], (uint32_t)LED_HALF_MS_MIN, (uint32_t)LED_HALF_MS_MAX, &new_blink_val);
+
+    if (!parse_result)
+    {
+        return CMD_BAD_ARGS;
+    }
+
+    (void)xTaskNotifyIndexed(xBlinkHandle, BLINK_NOTIFY_INDEX, new_blink_val, eSetValueWithOverwrite);
 
     return CMD_OK;
 }
@@ -189,16 +212,38 @@ static void cmd_process_line(char *line)
 
 void vToggleLed(void *pvParameters)
 {
+    TickType_t timeout_ticks = pdMS_TO_TICKS(ledHandlePA1.half_period_ms);
     (void)pvParameters;
-    const TickType_t xDelay = pdMS_TO_TICKS(ledHandlePA1.half_period_ms);
+
+    uint32_t led_notification_value = 0;
+    bool is_led_on = false;
 
     for (;;)
     {
-        ledHandlePA1.counter++;
-        led_on_bsrr(&ledHandlePA1);
-        vTaskDelay(xDelay);
-        led_off_bsrr(&ledHandlePA1);
-        vTaskDelay(xDelay);
+
+        BaseType_t wait_res = xTaskNotifyWaitIndexed(BLINK_NOTIFY_INDEX, 0x00, ULONG_MAX, &led_notification_value, timeout_ticks);
+
+        if (wait_res == pdTRUE)
+        {
+            // store the new half-period, then wait again with the new timeout
+            ledHandlePA1.half_period_ms = led_notification_value;
+            timeout_ticks = pdMS_TO_TICKS(ledHandlePA1.half_period_ms);
+        }
+        else
+        {
+            is_led_on = !is_led_on;
+
+            if (is_led_on)
+            {
+                led_on_bsrr(&ledHandlePA1);
+            }
+            else
+            {
+                led_off_bsrr(&ledHandlePA1);
+            }
+
+            ledHandlePA1.counter++;
+        }
     }
 }
 
@@ -632,7 +677,7 @@ int main(void)
     TaskHandle_t xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
     configASSERT(xCanTxHandle);
 
-    TaskHandle_t xBlinkHandle = xTaskCreateStatic(vToggleLed, "ToggleLED_PA1", STACK_TASK_DEPTH, NULL, PRIORITY_BLINK_TASK, xLedStack, &xLedTaskBuffer);
+    xBlinkHandle = xTaskCreateStatic(vToggleLed, "ToggleLED_PA1", STACK_TASK_DEPTH, NULL, PRIORITY_BLINK_TASK, xLedStack, &xLedTaskBuffer);
     configASSERT(xBlinkHandle);
 
     xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
