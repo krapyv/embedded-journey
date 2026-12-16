@@ -36,6 +36,7 @@
 - Measured all four mechanisms.
 
 **Evening:**
+- Read with understanding the benchmark test's results.
 
 **Problems encountered:**
 - (None today) etc
