@@ -37,6 +37,7 @@
 
 **Evening:**
 - Read with understanding the benchmark test's results.
+- Made the Breadboard Circuit section for the README.md.
 
 **Problems encountered:**
 - (None today) etc
