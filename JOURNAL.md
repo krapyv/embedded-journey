@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-16
+
+**Morning:**
+- Finished the Part B: the benchmark test.
+- Measured all four mechanisms.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-15
 
 **Morning:**
