@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-17
+
+**Morning:**
+- Completed the JOURNAL logs for 09.12-12.12.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-16
 
 **Morning:**
@@ -89,7 +102,7 @@
 **Evening:**
 - Implementing the Step 4: parse, and run one command.
 
-**Problems encountered:**
+**notification index mismatch:**
 - (None today) etc
 
 **Root cause at the register level:**
@@ -103,11 +116,66 @@
 **Evening:**
 - Wrote a Linkedin post about that BASEPRI situation.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Part A: RX dead because of a HardFault before the scheduler:**
+*Problems encountered:* RX didn't work at all. It compiled, but no byte was received.
 
-**Root cause at the register level:**
--
+*Measurements (GDB):*
+* My first read, `print/t 0xE000E104`, printed the address in binary, not the register. The correct forms are `x/tw 0xE000E104` or `print/t *(uint32_t)0xE000E104`.
+* ISER1 bit 6 (USART2, IRQ 38) = 1. CR1 = 0x202C (UE, RXNEIE, TE, RE). `$basepri = 0x50`.
+* Breakpoints after each init: BASEPRI 0 after `usart2_init`, `I2C_Init` and `spi_init`.
+* `bt`: `main -> mcp2515_configure -> mcp2515_reset -> osal_delay_ms(2) -> vTaskDelay(3) -> PendSV_Handler -> WWDG_IRQHandler`.
+* `p/x $xPSR = 0x21000003` -> exception number 3 = HardFault (0x01 in bits 31:24 in the Thumb bit; 0x20 is the C flag).
+
+*Root cause:* `mcp2515_configure()` ran in `main()` before `vTaskStartScheduler()`. Through OSAL it called vTaskDelay, which asks PendSV to switch away from a current task that doesn't exist yet (the pointer is still NULL). PendSV loaded a stack pointer from garbage -> HardFault. The CPU then spun in the default handler as priority -1, so USART2 could never run.
+`"WWDG_IRQHandler"` is only the first name GDB found for the shared weak-alias default handler, not a real watchdog.
+
+*Problems encountered (my wrong fix):* I wanted to lower USART2 below priority 5 because BASEPRI 0x50 masks it.
+
+**FreeRTOS Command Processor - Part A: UART RX hook design:**
+*Design decision:*
+* Don't override the USART2 handler. Unlike the MCP2515 case, the driver does real generic work (SR snapshot, ORE/FE, the DR read that stops the storm), and an override would duplicate it.
+* The driver keeps SR/DR and calls an app-registered hook: `typedef vold (*usart2_irq_callback_t)(bool stored, uint8_t byte)`. The driver never knows a task handle.
+* The driver owns the ring buffer (option a), sized from `UART_RX_RING_BUFFER_SIZE`, and the task reads it through `usart2_rx_pop()`.
+* Framing-error bytes don't reach the hook.
+
+*Problems encountered:*
+1. My first hook type had only `bool res`, with no way to recognize a terminator.
+2. I didn't understand the flush race.
+3. The `#if` guards didn't match: the register function was in the wider guard that includes `TX_ISR`, but the variable it writes wasn't, so `TX_ISR` projects wouldn't compile.
+
+*Root cause (2):*
+* Plan 1, "pop until empty": while a preempted, lower-priority task flushes, `h e` of the next `help` arrive and get flushed too, and the parser gets `lp` -> `ERR unknown`.
+* Plan 2: count first, then pop exactly that many.
+
+*Fix:*
+* Added `ring_buffer_used_space() = (head - tail) & (max_size - 1)`, correct across the wrap for the same modulo reason as CYCCNT. Example: head 2, tail 1020 -> 6.
+* `head` is `volatile uint32_t`, a signle aligned store, so it can't tear.
+* Matched the guards: added `usart2_rx_used_space(void)`, `usart2_get_ore_count()`, `usart2_get_fe_count()`.
+* `<stdbool.h>` included directly in `uart.h`.
+* Hook registered before `usart2_init()`; otherwise a `\r` arriving between the NVIC enable and the registration is stored but never signalled.
+
+*Open design nore:* the fallback default mode `TX_POLL_RX_IRQ` turns RXNEIE on in any project that forgets to set a mode; a TX-only default would fail safe.
+
+**FreeRTOS Command Processor - Part A: the hook must not call the kernel before the scheduler:**
+*Problems encountered:* A key pressed during boot reaches the hool between `usart2_init()` and `vTaskStartScheduler()`.
+
+*Root cause:*
+* `xTaskNotifyIndexedFromISR` with a NULL handle hits `configASSERT(xTaskNotify)`, or without asserts dereferences NULL.
+* Even with a valid handle, `portYIELD_FROM_ISR` pends PendSV with no running task: the same HardFault as before.
+
+*Design decision:* The hook returns early only for `taskSCHEDULER_NOT_STARTED`. My first idea, `== taskSCHEDULER_RUNNING`, would drop terminators during `SUSPENDED`, which the kernel enters briefly inside its own functions (`vTaskDelay`, queue/semaphore/mutex block paths). Notifications are explicitly allowed while the scheduler is suspended. With `== RUNNING`, a rare, random lost command. Needs `INCLUDE_xTaskGetSchedulerState 1` (`configUSE_TIMERS` stays 0).
+
+*Problems encountered (implementation):*
+1. I first wrote it as a `configASSERT`.
+2. After turning it into a return, I kept the condition `!= NOT_STARTED`.
+
+*Root cause:*
+1. A key press during boot is a runtime condition, not a programmable error. Assert for programming errors, retun or count for runtime conditions.
+2. An assert states what must be true to continue; a guards return states what makes you stop. With the condition unflipped, the hook returned on every byte once the scheduler ran. GDB showed `head` growing 2 -> 6 -> 15 with `tail = 0` and the CPU in idle.
+
+*Fix:* `if (xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) return;`.
+
+*Verification:* One "woken" per Enter, none while typing.
 
 # 2026-12-11
 
@@ -119,11 +187,71 @@
 - Updated the mcp2515 driver callers.
 - Started implementing the Stage 2: the happy path (one command, one reply).
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Side track: EXTI15_10 driver callback contract:**
+*Problems encountered:* In the MCP2515 driver, when a callback is registered, the handler never cleared EXTI_PR bit 15. It only worked because my one callback clears it itself, an unwritten contract.
 
-**Root cause at the register level:**
--
+*Root cause:* If the handler returns with PR still set, the NVIC re-enters it immediately (tail-chaining), thread mode never runs again, and neither do the scheduler or the tasks. The shared vector also serves lines 10-15, and a callback that doesn't check which line fired would apply line-15 logic to every line.
+
+*Fix:*
+* The driver reads PR once into `pr_reg` and clears only the bits it saw (write-1-to-clear: `EXTI->PR = bit`, never `|=`, which would also clear other lines' pending bits).
+* It passes `pr_reg` to the callback: `void (*)(uint32_t pr_reg)`.
+* `can_int_flag` moved out of the generic driver into the application's callback.
+
+TODOs written: lines 10-13 aren't cleared yet; mask `pr_reg` to bits 10-15; move EXTI dispatch into its own module when a second device appears.
+
+**FreeRTOS Command Processor - Side track: one shared driver pin broken three projects:**
+*Problems encountered:* After tagging the driver `v1.0.0` (old callback) and `v2.0.0` (breaking: callback takes `pr_reg`), a build loop over all dependents projects gave three FAIL and 2 OK.
+
+*Root cause:* `grep` confirmed Case B: one shared `my_reusable_drivers` checkout, so every driver refactor reaches every project. The failures came from two earlier refactors, not today's change:
+
+* `undefined reference to osal_get_ms / osal_delay_ms`: the old Makefiles predate OSAL and compile no implementation.
+* `undefined reference to BMP280_Init ...`: the BMP280 v2 API made the step functions private.
+
+These projects had been broken since the OSAL change; nobody noticed because nobody built them. Also, my toolchain is GCC 13.2.1: a wrong callback signature is only a warning there (it becomes an error from GCC 14).
+
+*Fix:*
+* Old Makefiles get `time_baremetal.c` + `systick.c` + the OSAL include path (exactly one implementation, never both).
+* Callback signatures updated.
+* The dead `can_int_flag` definitions deleted in the 05 projects, in the same commit as the pin bump (deleting them earlier gives a commit that fails to link).
+* `day-11-can` turned out to compile the shared driver and read the flag with no callback: the silent case. It got a callback, registered as the first line of `main()`, before the NVIC line is enabled.
+* The callback first cleared PR again. Removed: the driver now owns PR, and a second clear can erase a new edge latched in between.
+
+*Verification:* All five build, with no `incompatible-pointer` or `enum-conversion` warnings. Wrote `build_all.sh` (results OK / WARN / FAIL / MISSING, log in an ignored `build_logs/`, exit code 0 only if all OK): `All projects OK - safe to bump the driver pin`.
+
+*Open:* not board-verified yet: 6-integration (BMP280 records go FRESH), 1-queue (CAN frames + TIM2 ticks), day-11 (a CANable frame sets the flag).
+
+**FreeRTOS Command Processor - Side track: BMP280 never measured again (silent runtime bug):**
+*Problems encountered:* After porting 6-integration to the BMP280 v2 API, it compiled, but the loop only called `BMP280_Process()`.
+
+*Root cause:* Callibration ends in IDLE, the IDLE/READY cases do nothing, and the only way out is `BMP280_StartMeasurement()`, which nothing called. So the sensor would make zero measurements, and every record would say RETRYING forever. In the old `main.c`, the READY case restarted the cycle automatically. When the state machine moved into the driver, the restart became something the application must call, and no compiler can see that difference.
+
+*Fix:*
+* Act on returned `BMP280_ProcessState_t`: IDLE or READY -> `(void)BMP280_StartMeasurement()`; BUSY -> nothing; FAILED -> nothing (don't restart a dead sensor). IDLE is needed too, because the first READY never comes.
+* The return value went into `BMP280_Status_t` variable: an enum-to-enum conversion (`-Wenum-conversion`, MISRA 10.3). Fixed the type.
+* `configure_res != BMP280_OK` -> `halt_init()`, no `== BMP280_ERROR`.
+* Deleted the redundant designated initializer and the `hbmp.state = INIT` write (`Configure` memsets the handle).
+
+*Design decision:* Measured continuously. 6.4 ms max conversion against a record every 75 ms (5 * 15 ms TIM2), so each record is at most ~7 ms old.
+
+**FreeRTOS Command Processor - Part A step 0/1: USART2 RX interrupt, TX polled:**
+*Design decision:* RX is interrupt-driven (86.8 µs to read DR, polling can't promise that). TX stays polled behind the printf mutex. Added a named mode `UART_MODE_TX_POLL_RX_IRQ`: CR1 = UE | RXNEIE (bit 5) | TE (bit 3) | RE (bit 2), with TXEIE (7) and TCIE (6) off. I didn't enable RXNEIE by hand in the app, which was the cause of the bootloader byte-stealing bug.
+
+*Problems encountered:*
+1. Link error: `undefined reference to vApplicationStackOverflowHook`.
+2. How must the ISR handle ORE?
+
+*Root cause:*
+1. `configCHECK_FOR_STACK_OVERFLOW` is non-zero in the copied config. The kernel only declares the hook; it's a link error, not a compile error, because `tasks.c` compiles against the declaration and only the linker finds that no definition exists. I defined it (disable interrupts, store the name, loop) instead of turning the check off.
+2. USART2 has one vector for all events, and RXNEIE enables both RXNE and ORE.
+* Read SR once into a local, count ORE, check RXNE, then read DR once.
+* With ORE, the byte is the older valid byte; the one in the shift register is lost. So one byte is counted as lost, not two.
+* That single DR read also completes the ORE clear sequence (SR read, then DR read).
+* If the ISR counts ORE and returns without reading DR, ORE and RXNE both stay set and the ISR re-enters forever: an interrupt storm. Every task, SysTick and PendSV starve, and in GDB you'd see a fast-climbing ORE counter.
+* Rule: every ISR path must clear the condition that caused the interrupt.
+
+* Bytes with a framing error are dropped and counted (`fe_count`); a corrupted byte could otherwise look like `\r`.
+
+*Verification:* Typed `abc` -> CGB: `raw_rx_storage = "abc"`, `{head = 3, tail = 0, max_size = 1024`, `ore_count = 0`.
 
 # 2026-12-10
 
@@ -132,11 +260,33 @@
 
 **Evening:**
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Stage 0: deriving the priority table:**
+*Problems encountered:* I wrote a table, then doubted it and couldn't say how to derive priorities.
 
-**Root cause at the register level:**
--
+*Root cause:* 
+One rule: the shorter the deadline, the higher the priority, where a deadline means "if this hasn't run by T, something is lost or broken".
+
+* ISRs (NVIC: lower number = more urgent) and tasks (FreeRTOS: higher number = more urgent) are two separate scales. Every ISR preempts every task, so they are never compared with each other.
+* For each task, write four columns: wht wakes it, deadline, what's lost if late, run time.
+* Rand hard deadlines (late = data lost or receiver broken) above soft ones (late = only looks bad).
+* A high-priority task must run briefly and then block.
+
+*Design decision:*
+
+| Task/ISR | Wakes on | Deadline | If late | Run time | Priority |
+| ------- | ------- | -------- | --------- | --------- | --------- |
+| command | line terminator | human, ~100 ms | nothing lost (bytes wait in the ring buffer | long: a 40-character reply = approx. 3.5 ms of polled TX | task 1 |
+| blink | half-period timeout | soft | nothing lost | toggle, µs | task 2 |
+| sensor | 500 ms schedule | firm, < 500 ms | stale reading | I2C + compensation, < 1 ms | task 3|
+| CAN TX | sensor mailbox | the receiver's timeout | receiver marks the signal lost | SPI writes, tens of µs | task 4 |
+| USART2 IRQ | every byte | 86.8 µs (before ORE) | byte lost | a few µs | NVIC 5 |
+
+* CAN sits above sensor because it is the consumer: when the sensor posts, CAN preempts it at once and the frame goes out with no added delay.
+* USART2 at NVIC 5 is numerically >= `configMAX_SYSCALL_INTERRUPT_PRIORITY` (5, written as 0x50), so it may call FromISR functions.
+* My correction: CAN's run time is the SPI writes, not the 222-270 µs bus time (the MCP2515 sends by itself). USART2's run time is a few µs; 86.8 µs is its deadline column.
+* The EXTI15_10 row was removed: in this build the MCP2515 interrupt has no job (CANINTE = 0, the NVIC line disabled).
+
+At this load almost any order meets every deadline. The decision that really matters it putting the long-running command task at the bottom.
 
 # 2026-12-09
 
@@ -148,11 +298,54 @@
 - Finished the theory: task notifications, deferred interrupt processing, benchmark theory.
 - Started deriving the Stage 0 of the practical project: design.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Stage 0: CYCCNT wrap and unsigned subtraction**
+*Calculations:* At 16 MHz, 1 cycle = 62.5 ns. CYCCNY wraps after 2^32 cycles = 268.435456 s = approx. 4.47 min.
 
-**Root cause at the register level:**
--
+Worked example: start = 4,200,000,000, end = 3,000 -> end - start in uint32_t = -4,199,997,000 + 2^32 = 94,970,296 cycles = 5.94 s. Cross-check: 4,294,967,296 - 4,200,000,000 = 94,967,296 cycles until the wrap + 3,000 after it.
+
+*Problems encountered:* I used 2^32 - 1 (the maximum value) as the period, and later added 4,294,967,295 to correct the negative result. Both times the answer was 1 cycle short. 
+
+*Root cause:* The step from `0xFFFFFFFF` back to `0x00000000` is itself one tick, so the modulus is 2^32, not the maximum value.
+
+**FreeRTOS Command Processor - Stage 0: notify on every byte or on the terminator:**
+*Design decision:* The ISR notifies only on the line terminator. Bytes wait in the ring buffer until then.
+
+*Problems encountered:*
+1. I states "~100 µs per byte" as a cost.
+2. I said minicom sends `\n` on Enter.
+
+*Root cause:*
+1. The byte period is set by the baud rate, 86.8 µs = 1389 cycles at 16 MHz. The ISR's work doesn't add to it; that period is the budget the ISR must fit inside, or ORE.
+2. minicom sends `\r` (0x0D) by default. pyserial translates nothing, so `b"led200\r\n` sends both bytes.
+
+*Calculations (context switches, continuous stream of 11,520 B/s):*
+| Notify on | Wake-ups/s | Context switches/s |
+| --------- | ---------- | ------------------ |
+| every byte | 11,520 | ~23,040 |
+| terminator, 64-char lines | ~177 | ~354 |
+
+With per-byte notification the task wakes, finds no terminator, and blocks again on almost every byte.
+
+**FreeRTOS Command Processor - Stage 0: a full ring buffer locks up the RX path:**
+
+*Problems encountered:* What happens when someone pastes a line longer than the ring buffer?
+
+*Root cause:* The ISR is the only code that writes the buffer, so it's the only cide that sees "full". Once the buffer is full, the `\r` can't be stored. The task is never woken, so the buffer is never emptied. Every later command is silently ignored until reset: no crash, no error.
+
+*Design decision (rejected ideas):*
+1. "Insert a `\r` as soon as the buffer fills" (my first fix): rejected. It cuts the long line in two, and the tail plus the real `\r` arrives as a second "line". If those bytes happen to form a valid command, the board runs something nobody types. It also breaks the Week 22 ownership rule: once the ISR has advanced `head` past a slot, that slot belongs to the consumer.
+2. "Clear the overflow flag when the buffer has space again" (my second idea): rejected. The flag means "this line overflowed", and that ends at the terminator. Also, if the task flushes "until empty" while the ISR is already storing a new line, it swallows the start of the next command.
+3. "Event group bit for overflow" (my third idea): rejected. `xEventGroupSetBitsFromISR` defers the work to the timer service task (an extra task switch, and it needs `configUSE_TIMERS 1`), and there is only one receiver.
+
+*Fix (final design):*
+* The ISR owns a private "discard until terminator" state and clears it at the terminator.
+* At the terminator it notifies with `eSetBits`: a `LINE` bit or an `OVERFLOW` bit at index 1. The notification alone marks the end of the bad line; no `\r` needs to be stored.
+* The task receives with `xTaskNotifyWaitIndexed(1, 0, LINE|OVERFLOW`, ...). The read and the clear-on-exit happen in the kernel critical section, so a bit set by the ISR between "read" and "clear" can't be lost.
+* `ulBitsToClearOnEntry = 0`, otherwise bits sets before the task reached the wait are erased.
+* Binary vs counting take no longer matters: two lines set the same bit once, so the task must loop until no complete line is left.
+
+**FreeRTOS Commands Processor - Stage 0: ring buffer sizing:**
+*Calculations:* A burst of 20 commands * ~30 characters = 600 bytes -> the next power of two is 1024 (1023 usable with the reserved-slot design). Starvation tile to fill: 1024 / 11,520 B/s = 88.9 ms.
 
 # 2026-12-08
 
