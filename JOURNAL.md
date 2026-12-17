@@ -35,6 +35,8 @@
 - Completed the JOURNAL logs for 09.12-12.12.
 
 **Evening:**
+- Completed the JOURNAL logs for 13.12 and 14.12.
+- Writing the JOURNAL logs for 15.12.
 
 **Problems encountered:**
 - (None today) etc
@@ -72,11 +74,50 @@
 **Evening:**
 - Started implementing the Part B: the benchmark test.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Part A step 5a: bringing in the Week 31 tasks:**
+*Problems encountered:*
+1. No CAN frames.
+2. CAN TX stuck in `xQueueReceive` with a queue handle of 0x0.
+3. The LED didn't blink.
 
-**Root cause at the register level:**
--
+*Root cause:*
+1. The CANable wasn't plugged into USB.
+2. `sensorQueue` was never created in `main()`. It was halted in `configASSERT(pxQueue)`, the only thing that stopped its reading garbage.
+3. `vToggleLed` still cast `pvParameters` to its LED handle, but this project passes NULL. Reading through NULL doesn't fault on the STM32: address 0 is aliased to flash, so the task read "register pointers" from the vector table and wrote to random addresses.
+
+*Fix:* Plug in the CANable, create the queue, and use the file-scope LED handle. `mcp2515_configure` runs at the start of CAN TX (today's HardFault lesson).
+
+*Verification:* `help`, BMP280 readings, CAN frames in `decode_frame.py` and the LED all work together. dt = approx. 509.5 - 510.2 ms is the HSI running ~2% slow (Week 30 finding).
+
+**FreeRTOS Command Processor - Part A step 5b: `led <half_ms>` (notification as delay and receiver):**
+*Design decision:*
+* One `xTaskNotifyWaitIndexed(BLINK_NOTIFY_INDEX, ..., timeout = half-period)` is both the delay and the receiver. `pdFALSE` (timeout) -> toggle; `pdTRUE` -> store the new value and don't toggle. Toggling on `pdTRUE` would invert the phase on every command and flicker on rapid commands.
+* `xBlinkHandle` lives at file scope, written once in `main()` before the scheduler, read only by the `led` handler after it starts; no lock needed.
+* `led 400` means 400 ms per half, which keeps the arithmetic in integers.
+* Limits: 50 ms (below that, blinking isn't visible, so a 1 ms half-period would cost 2000 context switches for nothing) to 60 000 ms.
+
+*Problems encountered:*
+1. I said a 1 ms half-period "starves" the command task.
+2. I said `portMAX_DELAY` means 49.7 days.
+3. The wait timeout passed milliseconds directly.
+4. `last_action == "off"` (`char *` compare).
+5. A flag whose meaning was inverted.
+6. `oxffffff` as clear-on-exit bits.
+
+*Root cause:*
+1. The blink task still blocks; starvation needs a task that never blocks. The real cost is latency and a few percent of CPU.
+2. With `INCLUDE_vTaskSuspend 1`, `portMAX_DELAY` in a wait means forever (the suspended list); 0xFFFFFFFE would be 49.7 days. The 60 000 limit guarantees the timeout can never become `portMAX_DELAY`; that's the safety reason.
+3. Waits take ticks. It only worked because `configTICK_RATE_HZ` = 1000.
+4. That compares addresses (`-Waddress`: unspecified behaviour).
+5. Flipping after acting left the LED off for two half-periods at start.
+6. That's 24 bits, not 32.
+
+*Fix:* Convert to ticks once when a new value arrives. A `bool is_led_on`, flipped first and the pin driven from it. Clear `0xFFFFFFFF`. `parse_i32(str, min, max, &out)`: `strtoul` base 10 (base 0 would read `010` as octal 8), `endptr == str` rejects empty input, `*endptr != '\0'` rejects `20x`, and the range check also rejects `-5` and overflow, so no `errno` check (commented). `(void)xTaskNotifyIndexed(...)` because overflow always passes. Help text without the duplicated name.
+
+*Verification:* `led abc`, `led 5`, `led 70000` -> `ERR args`; `led 111`, `led 500`, `led 50000` change the speed; no phase inversion.
+
+**FreeRTOS Command Processor - Part A step 5c: `rate <ms>` without breaking the schedule:**
+*Design decision:*
 
 # 2026-12-14
 
@@ -85,11 +126,33 @@
 
 **Evening:**
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Command Processor - Part A step 4: command table and dispatcher:**
+*Design decision:*
 
-**Root cause at the register level:**
--
+* `typedef CMD_Status_t (*cmd_handler_t)(uint8_t argc, char *argv[]);` modeled on `main(argc, argv)`. The handler gets `found - 1` and `&tokens[1]`, with no copy. Unlike argv, there's no NULL terminator, so handlers rely only on the count.
+* `CMD_Entry_t {const char *name; cmd_handler_t handler; uint8_t min_args, max args; const char *help; }` in a `static const` table, which lives in `.rodata` (flash). A new command costs no RAM.
+* Table size = `sizeof(cmd_table) / sizeof(cmd_table[0])`, computed in the defining file. Passed to a function, the array decays to a pointer and `sizeof` gives 4.
+* The parser checks the argument count (from the table); handlers check values and return a status. The dispatcher prints every `ERR ...` from one place.
+
+*Problems encountered:*
+1. My first struct had `char *handler`, `uint32_t min/max`, and `char *` strings.
+2. The dispatcher used `return` instead of `break` on a match.
+3. `help` called `log_printf` inside `log_lock`.
+4. `help_handler` had no `return`.
+5. A line of only spaces.
+6. `cmd_err_output` passed its argument as the format string.
+
+*Root cause:*
+1. Function pointers on Cortex-M carry the Thumb bit; through a `char *` and back, a jump with bit 0 clear -> UsageFault INVSTATE. String literals are in flash, so writing through `char *` -> BusFault (MISRA 7.4; `const char *`).
+2. `return` left the whole function, so found commands were never executed. GDB showed `tail` advanced to 5 and the breakpoint in `help_handler` never hit.
+3. A non-recursive mutex: each line would block 55 ms, time out and be dropped. Found by stepping in GDB.
+4. The caller read leftover R0 -> `ERR args` after a perfectly good `help` (seen on minicom).
+5. 0 tokens -> `strcmp` on uninitialized `tokens[0]`. GDB showed garbage pointers into `rx_buffer` and the stack. It printed `ERR unknown` by luch, and `found - 1` would wrap to 255.
+6. User input as a format string means `%s%s%s` reads pointers that were never passed.
+
+*Fix:* `cmd_handler_t handler`, `uint8_t min_args/max_args`, `const char *`. `break`. `log_printf_locked` inside the lock. `return CMD_OK`: a lock timeout is already counted in `drop[]` and isn't a command error, so the empty `else` was deleted. A `found_tokens == 0` check before the lookup, treated as an empty line. `log_printf(id, "%s\n", output)`. `const CMD_Entry_t *entry = &cmd_table[i]` (no 16-byte struct copy per iteration), initialized to NULL, so `entry == NULL` means not found and the falg is gone. Handlers are `static`.
+
+*Verification:* `help` prints its block in one piece; `foo` -> `ERR unknown`; `help x` -> `ERR args`; spaces only -> nothing.
 
 # 2026-12-13
 
@@ -102,11 +165,97 @@
 **Evening:**
 - Implementing the Step 4: parse, and run one command.
 
-**notification index mismatch:**
-- (None today) etc
+**FreeRTOS Command Processor - Part A: notification index mismatch:**
+*Problems encountered:* The hook fired (seen in GDB), but the task never woke.
 
-**Root cause at the register level:**
--
+*Root cause:* The ISR notified index 1; the task waited with plain `xTaskNotifyWait`, which is index 0. No error anywhere.
+
+*Fix:* `xTaskNotifyWaitIndexed(CMD_NOTIFY_INDEX, ...)`, with the same macro on both sides (my first fix used a bare 1).
+
+
+**FreeRTOS Command Processor - Part A: extracting the printf mutex into a reusable module:**
+*Design decision:* Moved Week 31's `log.c` (including `log_lock`/`log_printf_locked`/`log_unlock`, which `help` and `stats` need for multi-line blocks) into its own RTOS folder, not among the drivers: it depends on `semphr.h`, and the drivers also build for bare metal. Week 31 was switched over to it in the same commit.
+
+*Problems encountered:*
+1. What if a print happens before the scheduler, or from an ISR?
+2. The log IDs were Week 31's.
+3. `log.h` used `BaseType_h` without including FreeRTOS.
+4. `log_printf_locked` had no `format(printf, 2, 3)`.
+
+*Root cause/Fix:*
+1. A mutex take before the scheduler usually doesn't fault: the mutex is free, so there is no PendSV. Instead it records a bogus owner and leaves BASEPRI raised. Nothing crashes; it's just wrong. A mutex can't be used from an ISR at all (inheritance needs a task owner), and polled TX in an ISR would block for milliseconds.
+
+| Function | Scheduler guard | ISR guard |
+| ---- | ---- | ---- |
+| `log_printf`, `log_lock` | Yes | Yes |
+| `log_printf_locked` | - | Yes (inside an ISR, `xTaskGetCurrentTaskHandle()` returns the interrupted owner, so the owner check alone would pass) |
+| `log_unlock` | - | Yes |
+| `log_init` | - (must run before the scheduler) | - |
+
+`configASSERT(xPortIsInsideInterrupt() == pdFALSE)`: an assert, because it's a design mistake, not a runtime condition. The ISR check goes first in `log_printf_locked`.
+
+2.The application defines its `Log_ID` enum ending in `LOG_ID_COUNT` in `app_config.h`, plus a `LOG_APP_IDS_DEFINED` marker with an `#error` in `log.h`. No fallback enum: #ifndef can't test for an enum, and a missing list already fails loudly.
+
+*Calculations (take timeout):* The longest locked block is `stats`: 6 lines, 140 characters x 86.8 µs = 12.15 ms. x3 margin plus preemption = approx. 40 ms -> 55 ms is justified. Inheritance bounds the preemption part: once e.g. the sensor task (3) waits on the mutex, the command task runs at 3, so only CAN TX (4) and ISRs can preempt it. On the waiting side, 55 ms against a 500 ms period is acceptable. The value is wrapped in `#ifndef` with the derivation in a comment.
+
+**FreeRTOS Command Processor - Part A step 3: taking lines out of the ring buffer:**
+*Problems encountered (first version):*
+1. The `usart2_rx_pop` result was ignored, and `buffer_idx` was an unbounded `uint8_t`.
+2. No `\0` before `%s`.
+3. One line per wake-up.
+
+*Root cause:*
+1. On an empty buffer, `cmd_byte` keeps its old value, so the loop never sees a terminator and writes past the 64-byte buffer into `.bss`. The stack-overflow hook can't catch that. `uint8_t` also wraps at 256, not 64.
+3. With `eSetBits`, two lines set the bit once.
+
+*Problems encountered (rework):* I first said a failed pop means "discard the half line" and that a full line buffer means "break".
+
+*Root cause:* An empty buffer only means the rest hasn't arrived yet. Discarding destroys a command while it's being types. Breaking on "full" leaves the rest of a long line (and its `\r`) in the buffer with no new notification coming, so `ERR too long` appears one command late. The idea that `used_space` could tell whether a complete line is waiting, was wrong: it counts bytes, not terminators.
+
+*Fix:* `command_buffer`(static local), `buffer_idx` and `line_too_long` persist across wake-ups. Per popped byte, check in order:
+
+a) pop failed -> break and keep the partial line.
+b) terminator -> finish the line and keep looping.
+c) discarding -> continue.
+d) no room (`CMD_LINE_BUFFER - 1`, the last slot kept for '\0') -> set too-long, drop the byte, continue.
+
+(b) must come before (c) so a terminator ends the discarding.
+
+*Problems encountered (next):*
+1. The too-long line still echoed its first 63 characters.
+2. My `\r\n` test types the literal characters `\`, `r`, `\`, `n`.
+
+*Root cause:*
+1. The terminator branch didn't check `line_too_long`. A truncated command can turn into a different valid one (`led 2000000` -> `led 200`).
+2. minicom sends what you type, so that wasn't a CR/LF test.
+
+*Fix:* At the terminator: too long -> `ERR too long` (printed at the terminator, when the line has really ended); empty -> nothing; otherwise process. Real test: `print 'abc\r\n' > /dev/ttyUSB0`.
+
+*Verification:* `hello` -> `hello` without `\r`; an empty Enter prints nothing; 70 characters -> only `ERR too long` and the next line works; `abc\r\n` -> exactly one echo. `bad_cmd_lines` is counted onces when too-long starts. `lines_handled` = every complete, non-empty, not-too-long line, valid or not (README definition).
+
+**FreeRTOS Command Processor - Part A step 4: tokenizer:**
+*Design decision:* Reused only the Week 23 tokenizer loop, as a stateless `cmd_tokenizer(char *line, char *tokens[], uint8_t capacity, uint8_t *found)` that works in place (writes `'\0'` over spaces) and returns OK or `TOKEN_OVERFLOW`. Removed: the strcmp if-chain, the RPN stack, `classify_token`. `CMD_MAX_TOKENS = 4` (the longest command needs 2).
+
+*Problems encountered:*
+1. `is_tokenization_overflow` had no initializer and was typed `uint8_t` but assigned `true`.
+2. No prototype in the header.
+3. Leftover resets of locals at the end.
+4. Two macros for the same 64.
+5. `uint8_t command_buffer` needed a `(char *)` cast.
+
+*Root cause:*
+1. Reading an uninitialized local is UB. A valid `help` could randomly come back as overflow depending on what the previous function left on the stack. At `-O0`, GCC often doesn't warn.
+2. With the `.c` including its own header, a prototype/definition mismatch is a compile error ("conflicting types"); without it, it's silent UB on the board.
+
+*Fix:* Everything initialized at declaration, the prototype in the header, `<stding.h>` included, one size macro, a `char` line buffer (the ring buffer stays `uint8_t`; the task converts each byte once).
+
+*Verification (CGB):*
+| Input | Result |
+| ----- | ----- |
+| `help` | 1 token |
+| `led  200` (two spaces) | `led` + `200` at `+5`; both spaces became `'\0'`|
+| `rate 50` | 2 tokens, first at `+1` |
+| `a b c d e` | `CMD_TOKENIZER_TOKEN_OVERFLOW` |
 
 # 2026-12-12
 
