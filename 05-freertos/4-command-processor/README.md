@@ -1,13 +1,60 @@
-# FreeRTOS Print Mutex
+# FreeRTOS Command Processor
 
+A USART2 RX interrupt wakes a command task through a notification when a line is entered in the terminal. The ISR notifies on the line terminator with `xTaskNotifyIndexedFromISR`. That task parses the line, runs the command and replies. No command is lost in normal operation, and every way a command can be lost is defined and counted. The tasks keep their timing:
+* Sensor/CAN: no period lost during a 136-byte burst; 0 lines dropped.
+
+## What changed
+
+- Base system (sensor and CAN tasks, print mutex, OSAL): see the FreeRTOS Print Mutex README.
+- New: the RX ISR and its notification, the command task, the LED task, the command set.
+- Reused: the RX ring buffer, the tokenizer and lookup table, the print mutex for every reply.
+
+RX ring buffer - 1024 bytes, 1023 are usable.
+Line buffer - 64 characters, the last one should be reserved for '\0'.
+ 
+## Command set
+
+| Command | Min args | Max args | Description |
+| ------- | -------- | -------- | ----------- |
+| help | 0 | 0 | Lists all available commands |
+| led | 1 | 1 | `led <half_ms>` - changes the blink half-period |
+| rate | 1 | 1 | `rate <period_ms>` - changes the sensor's period |
+| stats | 0 | 0 | Prints RX/line/error counters|
+
+Accepted ranges:
+1. `led` - min: 50 ms, max: 60000 ms.
+2. `rate` - min: 60 ms, max: 10000 ms.
+
+Outside these ranges, the parser returns false and CommandTask prints error.
+
+## Notification actions
+Stream buffers and message buffers use index 0 of the reading task to wake it up, so the notifications use index 1.
+
+When two lines arrive before the task wakes: two notifications merge into one wake up, and both lines are still processed.
+
+1. `cmd1\r` arrives. The hook sets the LINE bit (`eSetBits`). The task is ready but hasn't run yet.
+2. `cmd2\r` arrives. The hook sets the LINE bit again. OR-int a bit that's already set changes nothing. The notification value doesn't record that there were two events.
+3. The task wakes once. `xTaskNotifyWait` returns LINE and clears it on exit.
+4. The drain loop pops until the ring buffer is empty, so it finishes `cmd1`, keeps popping, and finishes `cmd2` as well.
+
+## Lost commands counters
+
+1. Ring buffer overflow (>= 1024 bytes unprocessed) - ring-buffer-full counter, bad lines
+2. Commands types while the buffer is still full - ring-buffer-full
+3. A complete line just before the overflow, in the same wake-up (OVERFLOW-first flush) - counted only as part of the overflow
+4. Line longer than 63 characters - bad lines counter
+5. ORE (ISR later than 86.8 µs) - overrun counter
+6. FE (corrupted byte) - frame errors counter
+7. Log lock timeout - `drop[]` in the log module
 
 ## Task table
 
 | Task | Trigger | Priority | Takes | Prints |
 | ---- | ------- | -------- | ---------- | --------- |
-| SensorTask | 500 ms | 4 | print mutex (on failure) | on failure |
-| CanTxTask | mailbox | 3 | SPI mutex, print mutex | TX result |
-| StatusTask | button semaphore | 2 | SPI mutex, print mutex | TEC/REC/EFLG block |
+| CanTxTask | mailbox | 4 | SPI mutex, print mutex | TX result |
+| SensorTask | the period | 3 | print mutex (on failure) | on failure |
+| BlinkTask | notification/timeout | 2 | - | - |
+| CommandTask | ISR notification | 1 | print mutex | command result, on failure |
 
 ## StatusTask's outcomes
 

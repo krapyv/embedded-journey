@@ -33,6 +33,7 @@
 
 **Morning:**
 - Completed the JOURNAL logs for 15.12 and 16.12.
+- Started writing the Week 32 README.md.
 
 **Evening:**
 
