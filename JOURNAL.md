@@ -36,6 +36,7 @@
 - Started writing the Week 32 README.md.
 
 **Evening:**
+- Continued writing the Week 32 README.md.
 
 **Problems encountered:**
 - (None today) etc
