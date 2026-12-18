@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-18
+
+**Morning:**
+- Completed the JOURNAL logs for 15.12 and 16.12.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-17
 
 **Morning:**
@@ -54,11 +67,56 @@
 - Read with understanding the benchmark test's results.
 - Made the Breadboard Circuit section for the README.md.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Notification Benchmark - Part B: getting a valid measurement**
+*Problems encountered:*
+1. `#if BENCH_CASE == ...:` with colons (one left over after the first fix).
+2. `result_idx` never incremented, and nothing stopped the run.
+3. `findAverage` kept the `> max` condition copied from `findMax`.
+4. Signed int min/max/sum.
+5. Globals shadowed by locals.
+6. The receiver's stop was `for (;;) {}`.
+7. `result_idx` wasn't volatile.
+8. In the ISR cases, the receiver didn't block at all.
+9. The measurement cost was measured once.
 
-**Root cause at the register level:**
--
+*Root cause:*
+3. It worked only because the file-scope `max` was 0.
+6. The highest-priority task never blocking is real starvation.
+7. At `-O2`, the sender may keep it in a register across `vTaskDelay` and never see 1000.
+8. Its take/wait `#if`s covered only cases 1 and 2. It would fill 1000 entries in microseconds with garbage.
+9. One sample can be unlucky.
+
+*Fix:*
+* Remove the colons.
+* The receiver increments the index and stops storing at 1000; the sender stops after printing.
+* Average over every sample; `uint32_t` throughout; shadowing globals deleted.
+* The receiver stops with `vTaskSuspend(NULL)`. `vTaskDelay(portMAX_DELAY)` is not forever: it sleeps 0xFFFFFFFF ticks, because only waits treat `portMAX_DELAY` specially.
+* `volatile result_idx`.
+* Receiver `#if`s keyed on the mechanism (semaphore: cases 1 + 3; notification: 2 + 4).
+* Measurement cost = minimum of 1000 back-to-back CYCCNT read pairs.
+
+**FreeRTOS Notification Benchmark - Part B: results:**
+*Measurements:* N = 1000 per case. Measurement cost = 1 cycles (subtracted). Every case had min = max = average (`{ 477 <repeats 1000 times>}` etc).
+
+| Case | Predicted | Measured | µs at 16 MHz | Jitter |
+| ---- | --------- | -------- | ------------ | ------ |
+| Task -> task, semaphore | 500 | 477 | 29.8 | 0 |
+| Task -> task, notification | 380 | 400 | 25.0 | 0 |
+| ISR -> task, semaphore | 700 | 445 | 27.8 | 0 |
+| ISR -> task, notification | 550 (revised 368) | 398 | 24.9 | 0 |
+
+| Path | Notification saving |
+| ---- | ------------------- |
+| Task -> task | 77 cycles = 16.1 % |
+| ISR -> task | 47 cycles = 10.6 % |
+
+*Conditions:* `-O2`, `configASSERT` on, 16 MHz HSI with 0 flash wait states, tick-aligned samples.
+
+*Prediction vs result:*
+
+* Task -> task: 4.6 % and 5 % off.
+* ISR -> task semaphore missed by 33 % (700 vs 445), but the tail-chaining analysis written before flashing predicted that ISR -> task could come out at or below task -> task, and it did (445 < 477). The give is also lighter: `xSemaphoreGiveFromISR` doesn't yield inside the API and only masks with BASEPRI, with no nested critical section. "Consistent with", not split exactly. 
+* Revised ISR notification prediction: I computed 400 - 77 = 323, subtracting from a number that already contained the saving. The intended base was the ISR semaphore: 445 - 77 = 368. The question didn't name the base. Measured 398: the notification saves less in the ISR path, consistent with the FromISR semaphore already being a lighter path. 
 
 # 2026-12-15
 
@@ -117,7 +175,100 @@
 *Verification:* `led abc`, `led 5`, `led 70000` -> `ERR args`; `led 111`, `led 500`, `led 50000` change the speed; no phase inversion.
 
 **FreeRTOS Command Processor - Part A step 5c: `rate <ms>` without breaking the schedule:**
+*Design decision:* The sensor task keeps `xTaskDelayUntil`. Once per period it checks its notification with timeout 0 (non-blocking). A new value changes `xMainPeriod` (no longer `const`), and `xTaskDelayUntil` adds it to the last planned wake time. If the notification woke the task instead, every early wake-up would restart a relative delay and shift the phase permanently. The cost: a new rate takes effect at the next period boundary (up to one old period of delay).
+
+*Calculations (limits):*
+* Lower: ~1 ms start + 7 ms measurement + 1 ms push + 5 * (2 + 1) ms worst-case CAN TX abort/retry + ~5 ms UART log = approx. 29 ms -> x2 -> 60 ms. Deliberately pessimistic: the normal CAN path is one status read plus a 13-byte load at 2 MHz SPI, well under 1 ms. A period near a frame's own bus time would make every cycle find TXREQ set and abort.
+
+* Upper: 10 000 ms, a bench limit. Neither my Python decoder nor CAN TX (`portMAX_DELAY` receive) has a timeout. In a car the cycle time is agreed in the communication matrix / DBC, and receivers time out, substitute a default value and log a DTC (AUTOSAR E2E alive-counter/timeout idea).
+
+*Verification:*
+* `rate 100` -> dt 102.0 ms (101.8 - 102.2).
+* Switch at seq 62 -> 63: the first interval after the command is already 1019.8 ms, with no in-between value (no phase jump). It then holds at 1019.3 - 1019.9 over 17 frames (no drift).
+* The HSI's ~2 % is proportional to the period: a clock property.
+* `rate abc` and `rate 10` fail in `parse_u32`; a bare rate fails the table count check. All print `ERR args` from one place.
+
+**FreeRTOS Command Processor - Part A step 5d: stats:**
 *Design decision:*
+
+| Counter | Writer | Meaning |
+| ------- | ------ | ------- |
+| RX bytes | hook (ISR) | every byte received since boot |
+| ring-buffer-full | hook (ISR) | bytes dropped because there was no space |
+| ORE, FE | UART driver (ISR) | bytes lost or corrupted |
+| lines handled, bad lines | command task | see the step 3 definition |
+
+There are cumulative counters, not snapshots of the buffer. The ISR counters are `static volatile uint32_t`:
+* `static`: no other file can write them.
+* `volatile`: the task really re-reads them.
+* 32-bit: one LDR, can't tear (a `uint64_t` could).
+* `++` is safe because the ISR is the sole writer. A future "reset stats" command would add a second writer and need a critical section.
+
+*Verification:* `help, help, led 231, stats` = 5 + 5 + 8 + 6 = 24 bytes, 4 lines; then `+ help, stats` = 35 bytes, 6 lines. Both blocks printed in one place; all error counters 0. `lines handled` includes the `stats` line itself, because it's counted before the handler runs.
+
+**FreeRTOS Command Processor - Part A step 5e: ISR overflow path:**
+*Problems encountered:*
+1. The hook's `current_discarded` flag was a local variable.
+2. I proposed handling `LINE` before `OVERFLOW`.
+
+*Root cause:*
+1. It was re-created as `false` on every byte, so at the terminator the hook sent `LINE` instead of `OVERFLOW`. My ownership reasoning was right: only the hook reads and writes it, and USART2 can't interrupt itself, so no `volatile`. It just has to persist.
+2. Rare case, both bits set: `[ help\r | garbage ... (full) ]`.
+* LINE first: run `help`, then pops into the garbage until empty, leaves the too-long state set, then the OVERFLOW snapshot throws away the start of the next command.
+* OVERFLOW first: snapshot everything (help + garbage), flush, one `ERR too long`. `help` is lost in a defined way, and the next command is untouched.
+
+*Fix:* `static bool` inside the hook. OVERFLOW handled first: `n = usart2_rx_used_space()`, pop exactly `n`, `ERR too long`, bad line +1, reset the line state. The known limit goes in the README: it needs the task ~1023 (88.9 ms) behind while a good line waits, which doesn't happen in normal use.
+
+*Verification (test build with `UART_RX_RING_BUFFER_SIZE` 32):* Pasted a 58-character line + `\r\n`, then `stats`.
+
+| Check | Value |
+| ----- | ----- |
+| RX bytes | 60 + 6 = 66 |
+| Stored before full (32 slots, 1 reserved) | 31 |
+| Dropped (end of line + `\r` | 28 |
+| Bad lines | 1 |
+| Lines handled | 1 (only stats) |
+
+The task flushed its 31 bytes before the `\n` arrived 86.8 µs later, so the `\n` became an empty line and was ignored. One `ERR too long`, and `help` worked afterwards. Size set back to 1024 before 5f.
+
+**FreeRTOS Command Processor - Part A step 5f: burst test:**
+*Verification:*
+
+After a reset:
+
+`{ for i in $(seq 1 10); do printf 'help\r'; printf 'led 200\r'; done; printf 'stats\r'; } > /dev/ttyUSB0`
+
+* 10 complete `help` blocks (~150 characters = approx. 13 ms of polled TX each, while the next commands keep arriving), none split by a CAN line.
+* `stats`: RX bytes 136 (= 50 + 80 + 6), lines handled 21, ORE/FE/ring-buffer-full/bad-lines all 0.
+* LED at 200 ms.
+
+The whole chain (ISR -> ring buffer -> notification -> drain loop -> tokenizer -> table -> handler -> locked output) lost nothing, proved by the counters, not by how the screen looks.
+
+**FreeRTOS Notification Benchmark - Part B: predictions and method:**
+*Prediction vs result (written before flashing):*
+
+| Case | Predicted (cycles) |
+| ---- | ------------------ |
+| Task -> task, semaphore | 500 |
+| Task -> task, notification | 380 |
+| ISR -> task, semaphore | 700 |
+| ISR -> task, notification | 550 |
+
+*Calculations:* With C = context switch (shared) and S = semaphore signalling: saving = 0.35 * S / (C + S) < 35 % whenever C > 0. My first reasoning, "(Y - 35) %", mixed percentage points with percentages, which pointed at a value too close to 35.
+
+*Design decision:*
+* `-O2` with `configASSERT` (closer to my real app; FreeRTOS's figure was without). Asserts hit the longer queue path more, which may move proportions slightly toward the notification.
+* Like-for-like: binary semaphore Give/Take vs `xTaskNotifyGiveIndexed` / `ulTaskNotifyTakeIndexed` (and `vTaskNotifyGiveIndexedFromISR`), both at index 1, `configTASK_NOTIFICATION_ARRAY_ENTRIES 2`.
+* Minimal build: a receiver (priority 3) blocks; a sender (priority 2) writes `t0 = CYCCNT`, gives, then `vTaskDelay(1)`. The receiver's first instruction reads `t1`. Results go into a `static uint32_t result_array[1000]` (4000 B in `.bss`; a 1 KB task stack can't hold it) and are printed only after the run.
+* ISR source: unused EXTI4 (IRQ 10), priority 6, pended in software through ISPR. There's no EXTI event, so there's no EXTI pending bit to clear.
+* One case per build via `BENCH_CASE 1-4`.
+* Before flashing: "ISR is slower because of exception entry/exit" is questionable.
+
+*Problems encountered:* To keep floating point out of the benchmark, I removed `-mfpu=fpv4-sp-d16` and switched to `-mfloat-abi=soft` -> `#error This port can only be used when ... hardware floating point`.
+
+*Root cause:* The `ARM_CM4F` port saves FPU registers in PendSV, so it requires hard float. The ARM_CM3 port would measure a different context-switch path from the real application. Lazy stacking (EXC_RETURN bit 4) means a task that never executes an FPU instruction keeps the 8-word frame anyway, so integer-only tasks are enough.
+
+*Fix:* Restored the flags; no floats or `%f` in the benchmark tasks.
 
 # 2026-12-14
 
