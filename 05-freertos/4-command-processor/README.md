@@ -26,19 +26,13 @@ Accepted ranges:
 1. `led` - min: 50 ms, max: 60000 ms.
 2. `rate` - min: 60 ms, max: 10000 ms.
 
-50 ms min for `led` - below that, blinking is not visible for human eye, so a 1 ms half-period would cost 2000 context switches/s for nothing).
-
-60 ms min for `rate`:
-~1 ms start + 7 ms measurement + 1 ms push + 5 * (2 + 1) ms worst-case CAN TX abort/retry + ~5 ms UART log ≈ 29 ms -> x2 -> 60 ms. Deliberately pessimistic: the normal CAN path is one status read plus a 13-byte load at 2 MHz SPI, well under 1 ms. A period near a frame's own bus time would make every cycle find TXREQ set and abort.
-
-Outside these ranges, the parser returns false and CommandTask prints error.
-
 Both `led` and `rate` new values reach their tasks via `xTaskNotifyIndexed`.
 
 SensorTask that uses `rate` value doesn't block on the notification. It looks at the notification return value once a period - pdTRUE as notification arrived, pdFALSE - no notification. The next period takes effect at the next release. 
 
 ## Notification actions
-Stream buffers and message buffers use index 0 of the reading task to wake it up, so the notifications use index 1. Index 1 needs `configTASK_NOTIFICATION_ARRAY_ENTRIES >= 2` in the FreeRTOSConfig.h.
+Index 0 is reserved by FreeRTOS convention for stream and message buffers. so the notifications use index 1 to prevent future collisions.
+Index 1 needs `configTASK_NOTIFICATION_ARRAY_ENTRIES >= 2` in the FreeRTOSConfig.h.
 
 When two lines arrive before the task wakes: two notifications merge into one wake up, and both lines are still processed.
 
@@ -69,7 +63,7 @@ Bad lines counter counts lines rejected. It is incremented in the task, once per
 | ---- | ------- | -------- | ---------- | --------- |
 | SensorTask | period (set by rate) | 4 | print mutex (on failure) | on failure |
 | CanTxTask | mailbox | 3 | SPI mutex, print mutex | TX result |
-| BlinkTask | notification (led)/timeout | 2 | - | - |
+| vToggleLed | notification (led)/timeout | 2 | - | - |
 | CommandTask | ISR notification | 1 | print mutex | command result and errors |
 
 ## Project Structure
@@ -86,14 +80,14 @@ third_party/FreeRTOS-Kernel/
 ├── config/     # Project-specific kernel configuration
 │    └── FreeRTOSConfig.h      # Kernel customization, feature inclusion/exclusion, memory and hardware settings
 │
-├── main.c      # Application entry point: tasks static instances and sensor mailbox, led handler, forward function declarations, tasks: vCanTxTask, vSensorTask, vToggleLed, vCommandTask, ISR hook, command handlers, main initialization, SPI semaphore initialization
-├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_ONLY chosen, priorities, periods, buffer sizes, sensor mailbox length, led and rate limits, command task entry struct
+├── main.c      # Tasks (CanTx, Sensor, ToggleLed, Command), USART2 RX hook, command handlers and lookup table, initialization
+├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_POLL_RX_IRQ chosen, priorities, periods, buffer sizes, sensor mailbox length, led and rate limits, command task entry struct
 ├── sensor_reading.h    # SensorReading struct
 ├── log.c   # print mutex, static buffer, init function, print functions, `log_lock()`/`log_unlock()`
 ├── log.h   # Task ID enum for drop counters, timeout define, function headers
 ├── cmd_tokenizer.c # Tokenizer function implementation
 ├── cmd_tokenizer.h # Tokenizer Status enum and function header
-├── utils.c # Parse_u32 function implementation
+├── utils.c # `parse_u32()` function implementation
 ├── utils.h # Function header
 ├── startup_stm32f411ceux.s     # Vector table definition, stack allocation, and Reset_Handler assembly
 ├── stm32f411.ld                # Linker script mapping text, data, and bss sections to FLASH and SRAM
@@ -108,7 +102,7 @@ reusable_drivers/
 │    ├── osal_time.h     # Time function headers
 │    └── time_freertos.c      # FreeRTOS implementation of time functions
 │
-├── devices/bmp280 
+├── devices/bmp280
 │    ├── bmp280.h        # Device handle, state machine enums, register map, and public API signatures
 │    └── bmp280.c     # BMP280 peripheral driver: state machine functions, calculation and compensation functions
 ├── devices/mcp2515
@@ -116,12 +110,12 @@ reusable_drivers/
 │    └── mcp2515.c       # MCP2515 peripheral driver: transaction, ISR and util functions
 │
 ├── periph/     # Portable peripheral drivers
-│     ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
-│     ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
-│     ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
-│     ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
-│     ├── uart.c      # USART2 register configuration and USART2_IRQHandler
-│     └── uart.h      # USART2 bit definitions, control macros, and function declarations
+│    ├── spi.c   # Register-level SPI peripheral driver: initialization and transfer functions
+│    ├── spi.h   # SPI_Channel_t enum for future multi-channel expansion and function headers
+│    ├── i2c.c      # Register-level I2C peripheral driver: EV/ER ISR logic, transaction state machine, and SWRST recovery
+│    ├── i2c.h      # I2C control and state enums, handler struct declaration, extern variable declaration, and function headers
+│    ├── uart.c      # USART2 register configuration and USART2_IRQHandler
+│    └── uart.h      # USART2 bit definitions, control macros, and function declarations
 └── utils/ring_buffer    
      ├── ring_buffer.c   # Ring buffer initialization and control functions
      └── ring_buffer.h   # Ring buffer control struct and function declarations
@@ -129,7 +123,80 @@ reusable_drivers/
 
 ## Architecture Decisions
 
+1. Deferred interrupt processing.
 
+The RXNE ISR only takes an SR snapshot, reads DR, handles ORE/FE, pushes the byte into the ring buffer and calls a hook. Everything else (assembling lines, parsing, replying) runs in the command task because the ISR must finish well within 86.8 µs; parsing and polled TX take milliseconds.
+
+2. The driver handles hardware; the application decides what bytes mean.
+
+The UART driver owns SR, DR, the error flags and the ring buffer, and calls an app-registered hook with `(stored, byte)`. The driver never knows the task handle. The hook is registered before `usart2_init()`.
+The hook runs in ISR context, so it uses `FromISR` call and `portYIELD_FROM_ISR`.
+
+3. Wake on the terminator, not on every byte.
+
+About 177 wake-ups per second instead of 11,520 at full line speed. The bytes wait in the ring buffer.
+
+4. Task notification instead of a semaphore or event group.
+
+`eSetBits` sets LINE or OVERFLOW at index 1 (index 0 stays reserved for stream and message buffers). `xTaskNotifyWaitIndexed(0, bits, ...)` reads and clears the bits in one atomic step.
+
+5. The notification is a wake-up signal; the ring buffer is the source of truth.
+
+Merged notifications are safe because the task drains the buffer until it's empty. A partial line is kept between wake-ups and is never thrown away.
+
+6. A 1024-byte lock-free SPSC ring buffer (1023 usable).
+
+It holds a whole burst while polled TX replies fall behind the incoming bytes. Starvation by higher tasks needs about 88.9 ms, far more than they ever run.
+
+7. Two separate overflow paths.
+
+- Line too long (more than 63 characters): the task detects it and rejects the line at the terminator. A truncated line is never executed.
+- Ring buffer full: the ISR keeps its own discard state and sends OVERFLOW at the terminator. The task flushes exactly the snapshot of the ring buffer's fill level: the number of bytes waiting (`usart2_rx_used_space()`), read once when the task starts handling OVERFLOW and before it pops anything, and handles OVERFLOW before LINE.
+
+8. A table-driven command layer.
+
+- The tokenizer works in place: no copies, a fixed token limit.
+- The `const` command table lives in flash: name, typed handler pointer, minimum/maximum argument count, help text.
+- One dispatcher prints every `ERR ...`. Handlers check values with `parse_u32` (`strtoul` with base 10 and both `endptr` checks) and return a status.
+
+`endptr` checks:
+1. No digits parsed (`endptr == str`).
+2. Trailing characters (`*endptr != '\0'`).
+
+Overflow is caught by comparing the returned result of strtoul: `(val < min) || (val > max)`.
+
+- Token pointers are only valid until the handler returns.
+
+9. Priorities follow deadlines.
+
+- The command task is lowest: nothing is lost if it runs late, and it is the longest-running task.
+- USART2 is at priority 5, inside the syscall range.
+- CanTx is at priority 3 and Sensor is at priority 4. Sensor (4) finishes and blocks, then CanTx (3) runs; the frame leaves a few µs later, which no receiver notices.
+
+10. Settings go to other tasks as overwrite mailboxes (`eSetValueWithOverwrite`).
+
+- The led task uses its timeout wait as both delay and receiver, and doesn't toggle when a value arrives, so the phase doesn't invert.
+- The sensor task checks its notification with a timeout of 0, so `xTaskDelayUntil` keeps its absolute schedule.
+- Every limit is derived: 50-60000 ms for led, 60-10000 ms for rate. Both stay far from `portMAX_DELAY`.
+
+50 ms min for `led` - below that, blinking is not visible for human eye, so a 1 ms half-period would cost 2000 context switches/s for nothing).
+
+60 ms min for `rate`:
+~1 ms start + 7 ms measurement + 1 ms push + 5 * (2 + 1) ms worst-case CAN TX abort/retry + ~5 ms UART log ≈ 29 ms -> x2 -> 60 ms. Deliberately pessimistic: the normal CAN path is one status read plus a 13-byte load at 2 MHz SPI, well under 1 ms. A period near a frame's own bus time would make every cycle find TXREQ set and abort.
+
+Outside these ranges, the parser returns false and CommandTask prints error.
+
+11. The log module is a FreeRTOS service, not a driver.
+
+- A mutex with locked multi-line blocks.
+- Inherited 55 ms timeout, about a 4-time margin (`stats`, 140 characters = approx. 12.2 ms, priority inheritance stops middle-priority tasks from stretching the wait).
+- Asserts catch misuse before the scheduler starts and from ISRs.
+
+12. Init and thread-safety rules.
+
+- Nothing that uses kernel time runs before the scheduler, so `mcp2515_configure` runs in the CAN task.
+- The hook registration happens before the scheduler starts (runtime condition, not an assert).
+- Every counter has a single writer; the ISR-written ones are `static volatile uint32_t`. There is not reset command, so no second writer ever clears a counter.
 
 ## Breadboard circuit
 
@@ -200,4 +267,44 @@ CAN terminates at both ends: MCP2515 shorted J1 and the CANable termination swit
 The CANable GND is connected to the common ground rail (GND) (black wire).
 The CANable CAN_H and CAN_L are connected to the MCP2515 CAN_H and CAN_L respectively. The CAN_H wire is yellow, the CAN_L wire is green.
 
+## How to run
 
+See the FreeRTOS Print Mutex README.
+
+The firmware doesn't echo input. Turn on local echo in minicom (Ctrl-A, then E) to see what you type.
+
+Minicom output example:
+```text
+CAN TX ok, seq = 59, temp = 2496, press = 26021351                              
+> help
+help  lists all available commands                                              
+led  <half_ms> - changes the blink half-period                                  
+rate  <period_ms> - changes the sensor's period                                 
+stats  - prints RX/line/error counters                                          
+CAN TX ok, seq = 60, temp = 2498, press = 26022698
+> stats
+RX bytes: 136                                                                   
+Lines handled: 21                                                               
+Overrun count: 0                                                                
+Frame-error count: 0                                                            
+Ring-buffer-full count: 0                                                       
+Bad-line count: 0            
+```
+
+## Known Limitations
+
+1. The system clock is the HSI, about 2% slow on this board (500 ms measures 510 ms against the PC clock). Every period is off by that much. A fix would be HSE + PLL.
+
+2. No checksum. A plain-text protocol can't detect a demaged line. The overrun or frame-error counter increments, but the damaged line still executes if it parses: `led 2000` -> `led 200` is a valid command. Fix: CRC on each line or a framed protocol.
+
+3. Bad lines can undercount. During one overflow, several lost lines can appear as a single bad line. Ring-buffer-full counts every dropped byte exactly.
+
+4. A new `rate` takes effect at the next period boundary, up to one old period later (at most 10 s).
+
+5. Polled TX keeps the command task busy for the whole reply, about 86.8 µs per character. The command task is the lowest priority, so being busy only delays itself. The real effect is that it holds the print mutex for the whole reply, so any task that logs waits up to about 12 ms during `stats`.
+
+6. `stats` reads its counters one line at a time, so the six values aren't one atomic snapshot; a counter can change between two lines.
+
+7. Bytes received before the scheduler starts are stored, but no notification is sent. That line is processed only after the next Enter.
+
+8. The limitations of the the FreeRTOS Print Mutex README still apply.
