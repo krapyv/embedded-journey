@@ -36,6 +36,7 @@
 - Wrote the README.md for the Benchmark test project.
 
 **Evening:**
+- Learned the theory: `ring_buffer_free_space`, string literals, local variables as static, `char **`, what is a forward declaration, how to populate a table, const in Flash etc. The Week 32 is finished.
 
 **Problems encountered:**
 - (None today) etc

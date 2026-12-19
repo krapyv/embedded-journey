@@ -255,7 +255,7 @@ Week	Topic	Morning Practice	Evening Theory	Project
 29	Tasks, scheduling	Create 3 tasks, observe	RTOS concepts	Multi-blink LED ✅
 30	Queues, semaphores	Task-to-task communication	Priority inversion	Sensor reader task ✅
 31	Mutexes, event groups	Shared resource protection	Deadlock detection	Printf mutex ✅
-32	Task notifications	Faster than semaphores	Benchmark	Command processor
+32	Task notifications ✅	Faster than semaphores	Benchmark	Command processor ✅
 33	Software timers	Periodic tasks	Timer accuracy	Watchdog timer
 34	Stack management	Measure stack usage	Stack overflow detection	Task monitor
 35	Low-power RTOS (tickless)	Sleep mode integration	Power optimization	Battery device
