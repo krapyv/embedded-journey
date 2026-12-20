@@ -34,6 +34,10 @@
 **Morning:**
 - Learned the theory about Software timers, periodic tasks and timer accuracy.
 - Wrote a Linkedin post about the benchmark test.
+- Started deriving this Week's project - the Watchdog timer.
+
+**Afternoon:**
+- Learned (and reminded myself) about the Watchdogs.
 
 **Evening:**
 
