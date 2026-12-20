@@ -38,6 +38,7 @@
 
 **Afternoon:**
 - Learned (and reminded myself) about the Watchdogs.
+- Started implementing Step 1 of the Watchdog timer - periodic tasks, no watchdog yet.
 
 **Evening:**
 

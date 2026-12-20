@@ -1,7 +1,6 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "cmd_tokenizer.h"
-#include "app_config.h"
 
 CMD_Tokenizer_Status cmd_tokenizer(char *line, char *tokens[], uint8_t capacity, uint8_t *found_tokens)
 {
