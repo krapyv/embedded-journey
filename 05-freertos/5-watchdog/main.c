@@ -69,6 +69,9 @@ static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
 static volatile uint32_t rx_bytes = 0;
 static volatile uint32_t ring_buffer_full = 0;
+
+static uint32_t fast_period_max = 0;
+static uint32_t fast_period_min = UINT32_MAX;
 static uint32_t fast_overrun_counter = 0;
 
 static uint32_t spi_timeout_counter = 0;
@@ -632,8 +635,6 @@ void vFastTask(void *pvParameters)
     TickType_t xLastWakeTime;
     BaseType_t xWasDelayed;
     uint32_t previous, current, period;
-    uint32_t max = 0;
-    uint32_t min = UINT32_MAX;
 
     uint32_t counter = 0;
 
@@ -657,14 +658,14 @@ void vFastTask(void *pvParameters)
         period = current - previous;
         previous = current;
 
-        if (period < min)
+        if (period < fast_period_min)
         {
-            min = period;
+            fast_period_min = period;
         }
 
-        if (period > max)
+        if (period > fast_period_max)
         {
-            max = period;
+            fast_period_max = period;
         }
 
         if (counter >= 1000U)

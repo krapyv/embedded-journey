@@ -41,6 +41,7 @@
 - Started implementing Step 1 of the Watchdog timer - periodic tasks, no watchdog yet.
 
 **Evening:**
+- Continued implementing and deriving the Step 1.
 
 **Problems encountered:**
 - (None today) etc
