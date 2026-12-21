@@ -123,4 +123,11 @@ typedef struct
 // a real network would fix this value by agreement with the receivers
 #define SENSOR_MS_MAX 10000U
 
+typedef enum
+{
+    CAN_TX_FRESH = 0x00,
+    CAN_TX_STALE,
+    CAN_TX_NO_DATA_YET,
+} CAN_TX_Status_t;
+
 #endif // APP_CONFIG_H

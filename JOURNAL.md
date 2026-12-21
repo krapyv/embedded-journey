@@ -36,6 +36,7 @@
 
 **Evening:**
 - Continued designing the Step 1: fast task releases, delays, CAN TX Task.
+- Started adjusting the CAN TX task to the periodic task.
 
 **Problems encountered:**
 - (None today) etc

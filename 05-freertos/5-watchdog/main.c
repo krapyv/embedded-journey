@@ -337,11 +337,17 @@ void vCanTxTask(void *pvParameters)
     (void)pvParameters;
 
     const TickType_t xAbortPeriod = pdMS_TO_TICKS(2);
+    const TickType_t xDelayPeriod = pdMS_TO_TICKS(500);
+
+    TickType_t pxPreviousDelayWakeTime;
 
     SensorReading_t current_reading;
     SensorReading_t prev_reading;
+    bool is_prev_reading = false;
     bool frame_is_pending = false;
     uint8_t read_status = 0;
+
+    CAN_TX_Status_t frame_status;
 
     bool isConfigurationFailed = false;
     bool isLinkDead = false;
@@ -350,6 +356,8 @@ void vCanTxTask(void *pvParameters)
     MCP_Configure_t configure_res = mcp2515_configure(CAN_CNF1, CAN_CNF2, CAN_CNF3);
 
     BaseType_t spi_give_result;
+
+    uint32_t alive_counter = 0;
 
     if (configure_res == MCP_CONFIGURE_ERROR)
     {
@@ -364,168 +372,215 @@ void vCanTxTask(void *pvParameters)
 
     for (;;)
     {
-        BaseType_t queue_receive_value = xQueueReceive(sensorQueue, &current_reading, portMAX_DELAY);
+        xTaskDelayUntil(&pxPreviousDelayWakeTime, xDelayPeriod);
+        BaseType_t queue_receive_value = xQueueReceive(sensorQueue, &current_reading, 0U);
 
-        if (queue_receive_value == pdTRUE)
+        if (isConfigurationFailed)
+        {
+            log_printf((uint8_t)LOG_CAN_ID, "CAN TX config fail, seq = %lu\n", current_reading.seq);
+        }
+        else
         {
 
-            if (isConfigurationFailed)
+            if (frame_is_pending)
             {
-                log_printf((uint8_t)LOG_CAN_ID, "CAN TX config fail, seq = %lu\n", current_reading.seq);
-            }
-            else
-            {
-
-                if (frame_is_pending)
+                uint8_t read_status_counter = 0;
+                for (;;)
                 {
-                    uint8_t read_status_counter = 0;
-                    for (;;)
+                    if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
                     {
-                        if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
+
+                        // read status: bit 0 - RX0IF, 1 - RX1IF, 2 - TXREQ TXB0, 3 - TX0IF, 4 - TXREQ TXB1, 5 - TX1IF, 6 - TXREQ TXB2, 7 - TX2IF
+                        mcp2515_read_status(&read_status, 1U);
+                        read_status_counter++;
+
+                        // try max 5 times
+                        // if no, the SPI link died and something else has happened
+                        if (read_status_counter < 5)
                         {
 
-                            // read status: bit 0 - RX0IF, 1 - RX1IF, 2 - TXREQ TXB0, 3 - TX0IF, 4 - TXREQ TXB1, 5 - TX1IF, 6 - TXREQ TXB2, 7 - TX2IF
-                            mcp2515_read_status(&read_status, 1U);
-                            read_status_counter++;
-
-                            // try max 5 times
-                            // if no, the SPI link died and something else has happened
-                            if (read_status_counter < 5)
+                            // isolate the TXREQ TXB0
+                            // if TXREQ TXB0 is set - abort, wait <= 2ms (blocking), log TX_ERROR with EFLG and the previous seq
+                            if (read_status & (1U << 2U))
                             {
+                                bool first_abort = !abort_requested;
 
-                                // isolate the TXREQ TXB0
-                                // if TXREQ TXB0 is set - abort, wait <= 2ms (blocking), log TX_ERROR with EFLG and the previous seq
-                                if (read_status & (1U << 2U))
-                                {
-                                    bool first_abort = !abort_requested;
-
-                                    // abort the frame means clear TXREQ
-                                    // TXBnCTRL: TXREQ bit 3
-                                    // mask: 0000 1000 = 2^3 = 0x8 - only the bit 3 changes
-                                    // data byte: 0000 0000 = 0x0 - the bit 3 changes to 0
-                                    mcp2515_bit_modify(TXB0CTRL, 0x8, 0x0);
-                                    abort_requested = true;
-
-                                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
-                                    configASSERT(spi_give_result);
-
-                                    // blocking
-                                    vTaskDelay(xAbortPeriod);
-
-                                    if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
-                                    {
-                                        uint8_t eflg_val = 0;
-
-                                        mcp2515_read(EFLG, &eflg_val, 1U);
-
-                                        spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
-                                        configASSERT(spi_give_result);
-
-                                        if (first_abort)
-                                        {
-                                            log_printf((uint8_t)LOG_CAN_ID, "CAN TX error, EFLG = 0x%02X, seq = %lu\n", (unsigned int)eflg_val, prev_reading.seq);
-                                        }
-
-                                        // if the TXREQ is still set, then block for another 2 ms and read the status again
-                                    }
-                                    else
-                                    {
-                                        spi_timeout_counter++;
-                                    }
-                                    vTaskDelay(xAbortPeriod);
-                                }
-                                else
-                                {
-                                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
-                                    configASSERT(spi_give_result);
-
-                                    // the abort_requested != 1 - no abort was needed, so the previous frame was sent
-                                    if (!abort_requested)
-                                    {
-                                        log_printf((uint8_t)LOG_CAN_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
-                                    }
-                                    abort_requested = false;
-
-                                    // if TXREQ of TXB0 is not set, break the loop
-                                    break;
-                                }
-                            }
-                            else
-                            {
-                                isLinkDead = true;
-                                abort_requested = false;
+                                // abort the frame means clear TXREQ
+                                // TXBnCTRL: TXREQ bit 3
+                                // mask: 0000 1000 = 2^3 = 0x8 - only the bit 3 changes
+                                // data byte: 0000 0000 = 0x0 - the bit 3 changes to 0
+                                mcp2515_bit_modify(TXB0CTRL, 0x8, 0x0);
+                                abort_requested = true;
 
                                 spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
                                 configASSERT(spi_give_result);
 
+                                // blocking
+                                vTaskDelay(xAbortPeriod);
+
+                                if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
+                                {
+                                    uint8_t eflg_val = 0;
+
+                                    mcp2515_read(EFLG, &eflg_val, 1U);
+
+                                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                    configASSERT(spi_give_result);
+
+                                    if (first_abort)
+                                    {
+                                        log_printf((uint8_t)LOG_CAN_ID, "CAN TX error, EFLG = 0x%02X, seq = %lu\n", (unsigned int)eflg_val, prev_reading.seq);
+                                    }
+
+                                    // if the TXREQ is still set, then block for another 2 ms and read the status again
+                                }
+                                else
+                                {
+                                    spi_timeout_counter++;
+                                }
+                                vTaskDelay(xAbortPeriod);
+                            }
+                            else
+                            {
+                                spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                                configASSERT(spi_give_result);
+
+                                // the abort_requested != 1 - no abort was needed, so the previous frame was sent
+                                if (!abort_requested)
+                                {
+                                    log_printf((uint8_t)LOG_CAN_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
+                                }
+                                abort_requested = false;
+
+                                // if TXREQ of TXB0 is not set, break the loop
                                 break;
                             }
                         }
                         else
                         {
+                            isLinkDead = true;
                             abort_requested = false;
-                            spi_timeout_counter++;
+
+                            spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                            configASSERT(spi_give_result);
+
                             break;
                         }
                     }
-
-                    frame_is_pending = false;
+                    else
+                    {
+                        abort_requested = false;
+                        spi_timeout_counter++;
+                        break;
+                    }
                 }
 
-                if (!isLinkDead)
+                frame_is_pending = false;
+            }
+
+            if (!isLinkDead)
+            {
+
+                // pack a new frame
+                uint8_t DLC = 0x8;
+                MCP_RTS_locations_t location = MCP_RTS_TXB0;
+
+                uint16_t id = 0x100; // 11 bits; 11-0, 15-12 are unused
+                uint8_t id_sidh = id >> 3;
+                uint8_t id_sidl = (id & 0x7) << 5;
+
+                int16_t narrowed_temp;
+
+                uint8_t temp_part_15_8; // 15 14 13 12 11 10 9 8 - 8 bits
+                uint8_t temp_part_7_0;  // 7 6 5 4 3 2 1 - 8 bits
+
+                // since the pressure is uint32_t => it consists of 4 uint8_t bytes
+
+                uint8_t press_part_31_24;
+                uint8_t press_part_23_16;
+                uint8_t press_part_15_8;
+                uint8_t press_part_7_0;
+
+                if (queue_receive_value == pdTRUE)
                 {
+                    frame_status = CAN_TX_FRESH;
 
-                    // pack a new frame
-                    uint8_t DLC = 0x8;
-                    MCP_RTS_locations_t location = MCP_RTS_TXB0;
+                    narrowed_temp = (int16_t)current_reading.temp;
 
-                    uint16_t id = 0x100; // 11 bits; 11-0, 15-12 are unused
-                    uint8_t id_sidh = id >> 3;
-                    uint8_t id_sidl = (id & 0x7) << 5;
-
-                    /* settings for both press and temp */
-
-                    // 1. Temperature
-                    // since the temp is int32_t and we want only int16 => it consists of 2 int8_t bytes
-                    // reconstruction of the int16_t => (temp_payload[0] << 8) | temp_payload[1]
-
-                    int16_t narrowed_temp = (int16_t)current_reading.temp;
-
-                    uint8_t temp_part_15_8 = (uint8_t)(narrowed_temp >> 8); // 15 14 13 12 11 10 9 8 - 8 bits
-                    uint8_t temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);  // 7 6 5 4 3 2 1 - 8 bits
+                    temp_part_15_8 = (uint8_t)(narrowed_temp >> 8); // 15 14 13 12 11 10 9 8 - 8 bits
+                    temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);  // 7 6 5 4 3 2 1 - 8 bits
 
                     // since the pressure is uint32_t => it consists of 4 uint8_t bytes
 
-                    uint8_t press_part_31_24 = (uint8_t)(current_reading.press >> 24); // 31 30 29 28 27 26 25 24 - 8 bits
-                    uint8_t press_part_23_16 = (uint8_t)(current_reading.press >> 16); // 23 22 21 20 19 18 17 16 - 8 bits
-                    uint8_t press_part_15_8 = (uint8_t)(current_reading.press >> 8);   // 15 14 13 12 11 10 9 8 - 8 bits
-                    uint8_t press_part_7_0 = (uint8_t)(current_reading.press >> 0);    // 7 6 5 4 3 2 1 - 8 bits
-
-                    // SIDH, SIDL, EID8 (zeroed out, don't care), EID0 (zeroed out, don't care), DLC, 8 data bytes
-
-                    uint8_t can_tx_payload[13] = {id_sidh, id_sidl, 0x00, 0x00, DLC, temp_part_15_8, temp_part_7_0, press_part_31_24, press_part_23_16, press_part_15_8, press_part_7_0, (uint8_t)current_reading.seq, 0x0};
-
-                    if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
-                    {
-                        mcp2515_load_tx_buffer(MCP_Load_TXB0SIDH, can_tx_payload, 13U);
-                        mcp2515_rts(&location, 1U);
-
-                        spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
-                        configASSERT(spi_give_result);
-
-                        // remember the reading as previous and set pending
-                        prev_reading = current_reading;
-                        frame_is_pending = true;
-                    }
-                    else
-                    {
-                        spi_timeout_counter++;
-                    }
+                    press_part_31_24 = (uint8_t)(current_reading.press >> 24); // 31 30 29 28 27 26 25 24 - 8 bits
+                    press_part_23_16 = (uint8_t)(current_reading.press >> 16); // 23 22 21 20 19 18 17 16 - 8 bits
+                    press_part_15_8 = (uint8_t)(current_reading.press >> 8);   // 15 14 13 12 11 10 9 8 - 8 bits
+                    press_part_7_0 = (uint8_t)(current_reading.press >> 0);    // 7 6 5 4 3 2 1 - 8 bits
                 }
                 else
                 {
-                    log_printf((uint8_t)LOG_CAN_ID, "CAN TX dead, seq = %lu\n", current_reading.seq);
+                    // the mailbox is empty
+                    if (is_prev_reading)
+                    {
+                        frame_status = CAN_TX_STALE;
+
+                        narrowed_temp = (int16_t)prev_reading.temp;
+
+                        temp_part_15_8 = (uint8_t)(narrowed_temp >> 8);
+                        temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);
+
+                        press_part_31_24 = (uint8_t)(prev_reading.press >> 24);
+                        press_part_23_16 = (uint8_t)(prev_reading.press >> 16);
+                        press_part_15_8 = (uint8_t)(prev_reading.press >> 8);
+                        press_part_7_0 = (uint8_t)(prev_reading.press >> 0);
+                    }
+                    else
+                    {
+                        // no previous reading
+
+                        frame_status = CAN_TX_NO_DATA_YET;
+
+                        temp_part_15_8 = 0x00;
+                        temp_part_7_0 = 0x00;
+
+                        press_part_31_24 = 0x00;
+                        press_part_23_16 = 0x00;
+                        press_part_15_8 = 0x00;
+                        press_part_7_0 = 0x00;
+                    }
                 }
+
+                /* settings for both press and temp */
+
+                // SIDH, SIDL, EID8 (zeroed out, don't care), EID0 (zeroed out, don't care), DLC, 8 data bytes
+
+                uint8_t can_tx_payload[13] = {id_sidh, id_sidl, 0x00, 0x00, DLC, temp_part_15_8, temp_part_7_0, press_part_31_24, press_part_23_16, press_part_15_8, press_part_7_0, alive_counter, (uint8_t)frame_status};
+
+                if (xSemaphoreTake(xSPISemaphoreHandle, pdMS_TO_TICKS(SPI_TAKE_TIMEOUT_MS)) == pdTRUE)
+                {
+                    alive_counter++;
+                    mcp2515_load_tx_buffer(MCP_Load_TXB0SIDH, can_tx_payload, 13U);
+                    mcp2515_rts(&location, 1U);
+
+                    spi_give_result = xSemaphoreGive(xSPISemaphoreHandle);
+                    configASSERT(spi_give_result);
+
+                    // remember the reading as previous and set pending
+                    prev_reading = current_reading;
+                    if (!is_prev_reading)
+                    {
+                        is_prev_reading = true;
+                    }
+                    frame_is_pending = true;
+                }
+                else
+                {
+                    spi_timeout_counter++;
+                }
+            }
+            else
+            {
+                log_printf((uint8_t)LOG_CAN_ID, "CAN TX dead, seq = %lu\n", current_reading.seq);
             }
         }
     }
