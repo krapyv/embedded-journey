@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-21
+
+**Morning:**
+- Continued designing the Step 1: rate-monotonic priorities, `DWT->CYCCNT` etc.
+
+**Evening:**
+- Continued designing the Step 1: fast task releases, delays, CAN TX Task.
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-20
 
 **Morning:**
