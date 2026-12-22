@@ -35,6 +35,7 @@
 - Finished implementation of the Step 1: periodic tasks. Predictions and flashing are next.
 
 **Evening:**
+- Wrote my predictions for the tasks' release times.
 
 **Problems encountered:**
 - (None today) etc
