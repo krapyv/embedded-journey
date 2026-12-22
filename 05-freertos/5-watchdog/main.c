@@ -64,17 +64,30 @@ static StaticSemaphore_t xSPISemaphoreBuffer;
 static TaskHandle_t xCommandHandle;
 static TaskHandle_t xFastHandle;
 static TaskHandle_t xSensorHandle;
+static TaskHandle_t xCanTxHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
 static volatile uint32_t rx_bytes = 0;
 static volatile uint32_t ring_buffer_full = 0;
 
+// DWT variables and overrun counters
 static uint32_t fast_period_max = 0;
 static uint32_t fast_period_min = UINT32_MAX;
 static uint32_t fast_overrun_counter = 0;
 
+static uint32_t can_tx_period_max = 0;
+static uint32_t can_tx_period_min = UINT32_MAX;
+static uint32_t can_tx_overrun_counter = 0;
+
+static uint32_t sensor_period_max = 0;
+static uint32_t sensor_period_min = UINT32_MAX;
+static uint32_t sensor_overrun_counter = 0;
+
 static uint32_t spi_timeout_counter = 0;
+
+static bool fast_reset = false;
+static bool can_tx_reset = false;
 
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
@@ -141,8 +154,44 @@ static CMD_Status_t stats_handler(uint8_t argc, char *argv[])
         log_printf_locked((uint8_t)LOG_COMMAND_ID, "Frame-error count: %lu\n", usart2_get_fe_count());
         log_printf_locked((uint8_t)LOG_COMMAND_ID, "Ring-buffer-full count: %lu\n", ring_buffer_full);
         log_printf_locked((uint8_t)LOG_COMMAND_ID, "Bad-line count: %lu\n", bad_cmd_lines);
+        if ((fast_period_max == 0) || (fast_period_min == UINT32_MAX))
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "No fast samples yet\n");
+        }
+        else
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "Fast period min: %lu\n", fast_period_min);
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "Fast period max: %lu\n", fast_period_max);
+        }
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Fast overrun: %lu\n", fast_overrun_counter);
+
+        if ((can_tx_period_max == 0) || (can_tx_period_min == UINT32_MAX))
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "No CAN TX samples yet\n");
+        }
+        else
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "CAN TX period min: %lu\n", can_tx_period_min);
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "CAN TX period max: %lu\n", can_tx_period_max);
+        }
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "CAN TX overrun: %lu\n", can_tx_overrun_counter);
+
+        if ((sensor_period_max == 0) || (sensor_period_min == UINT32_MAX))
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "No sensor samples yet\n");
+        }
+        else
+        {
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "Sensor period min: %lu\n", sensor_period_min);
+            log_printf_locked((uint8_t)LOG_COMMAND_ID, "Sensor period max: %lu\n", sensor_period_max);
+        }
+        log_printf_locked((uint8_t)LOG_COMMAND_ID, "Sensor overrun: %lu\n", sensor_overrun_counter);
 
         log_unlock();
+
+        xTaskNotifyIndexed(xFastHandle, FAST_RESET_NOTIFY_INDEX, 0, eNoAction);
+        xTaskNotifyIndexed(xCanTxHandle, CAN_TX_RESET_NOTIFY_INDEX, 0, eNoAction);
+        xTaskNotifyIndexed(xSensorHandle, SENSOR_RESET_NOTIFY_INDEX, 0, eNoAction);
     }
 
     return CMD_OK;
@@ -342,7 +391,7 @@ void vCanTxTask(void *pvParameters)
     TickType_t pxPreviousDelayWakeTime;
 
     SensorReading_t current_reading;
-    SensorReading_t prev_reading;
+    SensorReading_t prev_reading = {.seq = 0, .temp = 0, .press = 0, .tick = 0};
     bool is_prev_reading = false;
     bool frame_is_pending = false;
     uint8_t read_status = 0;
@@ -357,7 +406,12 @@ void vCanTxTask(void *pvParameters)
 
     BaseType_t spi_give_result;
 
-    uint32_t alive_counter = 0;
+    uint8_t alive_counter = 0;
+
+    bool was_first_sample = false;
+    uint32_t period_current = 0;
+    uint32_t period_previous = 0;
+    uint32_t period = 0;
 
     if (configure_res == MCP_CONFIGURE_ERROR)
     {
@@ -370,14 +424,55 @@ void vCanTxTask(void *pvParameters)
         // xEventGroupSetBits(xEventGroupHandle, EVENT_GROUP_MCP_READY);
     }
 
+    pxPreviousDelayWakeTime = xTaskGetTickCount();
     for (;;)
     {
-        xTaskDelayUntil(&pxPreviousDelayWakeTime, xDelayPeriod);
+        BaseType_t delay_res = xTaskDelayUntil(&pxPreviousDelayWakeTime, xDelayPeriod);
+
+        if (delay_res == pdFALSE)
+        {
+            can_tx_overrun_counter++;
+        }
+
+        if (was_first_sample)
+        {
+            period_previous = period_current;
+        }
+        period_current = DWT->CYCCNT;
+
+        BaseType_t reset_notify_res = xTaskNotifyWaitIndexed(CAN_TX_RESET_NOTIFY_INDEX, 0U, 0U, NULL, 0U);
+
+        if (reset_notify_res == pdTRUE)
+        {
+            can_tx_period_min = UINT32_MAX;
+            can_tx_period_max = 0;
+        }
+
+        if (was_first_sample)
+        {
+            period = period_current - period_previous;
+
+            if (period < can_tx_period_min)
+            {
+                can_tx_period_min = period;
+            }
+
+            if (period > can_tx_period_max)
+            {
+                can_tx_period_max = period;
+            }
+        }
+
+        if (!was_first_sample)
+        {
+            was_first_sample = true;
+        }
+
         BaseType_t queue_receive_value = xQueueReceive(sensorQueue, &current_reading, 0U);
 
         if (isConfigurationFailed)
         {
-            log_printf((uint8_t)LOG_CAN_ID, "CAN TX config fail, seq = %lu\n", current_reading.seq);
+            log_printf((uint8_t)LOG_CAN_ID, "CAN TX config fail\n");
         }
         else
         {
@@ -448,7 +543,7 @@ void vCanTxTask(void *pvParameters)
                                 // the abort_requested != 1 - no abort was needed, so the previous frame was sent
                                 if (!abort_requested)
                                 {
-                                    log_printf((uint8_t)LOG_CAN_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press);
+                                    log_printf((uint8_t)LOG_CAN_ID, "CAN TX ok, seq = %lu, temp = %ld, press = %lu, counter = %u, status = 0x%02X\n", prev_reading.seq, (int32_t)prev_reading.temp, prev_reading.press, (uint8_t)(alive_counter - 1), frame_status);
                                 }
                                 abort_requested = false;
 
@@ -501,21 +596,13 @@ void vCanTxTask(void *pvParameters)
                 uint8_t press_part_15_8;
                 uint8_t press_part_7_0;
 
+                SensorReading_t used_reading;
+
                 if (queue_receive_value == pdTRUE)
                 {
                     frame_status = CAN_TX_FRESH;
 
-                    narrowed_temp = (int16_t)current_reading.temp;
-
-                    temp_part_15_8 = (uint8_t)(narrowed_temp >> 8); // 15 14 13 12 11 10 9 8 - 8 bits
-                    temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);  // 7 6 5 4 3 2 1 - 8 bits
-
-                    // since the pressure is uint32_t => it consists of 4 uint8_t bytes
-
-                    press_part_31_24 = (uint8_t)(current_reading.press >> 24); // 31 30 29 28 27 26 25 24 - 8 bits
-                    press_part_23_16 = (uint8_t)(current_reading.press >> 16); // 23 22 21 20 19 18 17 16 - 8 bits
-                    press_part_15_8 = (uint8_t)(current_reading.press >> 8);   // 15 14 13 12 11 10 9 8 - 8 bits
-                    press_part_7_0 = (uint8_t)(current_reading.press >> 0);    // 7 6 5 4 3 2 1 - 8 bits
+                    used_reading = current_reading;
                 }
                 else
                 {
@@ -524,15 +611,7 @@ void vCanTxTask(void *pvParameters)
                     {
                         frame_status = CAN_TX_STALE;
 
-                        narrowed_temp = (int16_t)prev_reading.temp;
-
-                        temp_part_15_8 = (uint8_t)(narrowed_temp >> 8);
-                        temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);
-
-                        press_part_31_24 = (uint8_t)(prev_reading.press >> 24);
-                        press_part_23_16 = (uint8_t)(prev_reading.press >> 16);
-                        press_part_15_8 = (uint8_t)(prev_reading.press >> 8);
-                        press_part_7_0 = (uint8_t)(prev_reading.press >> 0);
+                        used_reading = prev_reading;
                     }
                     else
                     {
@@ -540,15 +619,22 @@ void vCanTxTask(void *pvParameters)
 
                         frame_status = CAN_TX_NO_DATA_YET;
 
-                        temp_part_15_8 = 0x00;
-                        temp_part_7_0 = 0x00;
-
-                        press_part_31_24 = 0x00;
-                        press_part_23_16 = 0x00;
-                        press_part_15_8 = 0x00;
-                        press_part_7_0 = 0x00;
+                        used_reading.seq = 0;
+                        used_reading.temp = 0;
+                        used_reading.press = 0;
+                        used_reading.tick = 0;
                     }
                 }
+
+                narrowed_temp = (int16_t)used_reading.temp;
+
+                temp_part_15_8 = (uint8_t)(narrowed_temp >> 8);
+                temp_part_7_0 = (uint8_t)(narrowed_temp >> 0);
+
+                press_part_31_24 = (uint8_t)(used_reading.press >> 24);
+                press_part_23_16 = (uint8_t)(used_reading.press >> 16);
+                press_part_15_8 = (uint8_t)(used_reading.press >> 8);
+                press_part_7_0 = (uint8_t)(used_reading.press >> 0);
 
                 /* settings for both press and temp */
 
@@ -566,8 +652,11 @@ void vCanTxTask(void *pvParameters)
                     configASSERT(spi_give_result);
 
                     // remember the reading as previous and set pending
-                    prev_reading = current_reading;
-                    if (!is_prev_reading)
+                    if (queue_receive_value == pdTRUE)
+                    {
+                        prev_reading = current_reading;
+                    }
+                    if (!is_prev_reading && (queue_receive_value == pdTRUE))
                     {
                         is_prev_reading = true;
                     }
@@ -580,7 +669,7 @@ void vCanTxTask(void *pvParameters)
             }
             else
             {
-                log_printf((uint8_t)LOG_CAN_ID, "CAN TX dead, seq = %lu\n", current_reading.seq);
+                log_printf((uint8_t)LOG_CAN_ID, "CAN TX dead\n");
             }
         }
     }
@@ -594,6 +683,10 @@ void vSensorTask(void *pvParameters)
     const TickType_t xSubPeriod = pdMS_TO_TICKS(2);
 
     BMP280_ProcessState_t process_res;
+
+    uint32_t previous, current, period;
+
+    bool is_first_sample = true;
 
     uint8_t isInitFailed = 0;
 
@@ -679,6 +772,37 @@ void vSensorTask(void *pvParameters)
             // xLastMainWakeTime set to the current tick count
             // the missed periods are then skipped instead of replayed, and the schedule continues from now
             xLastMainWakeTime = xTaskGetTickCount();
+            sensor_overrun_counter++;
+        }
+
+        current = DWT->CYCCNT;
+
+        BaseType_t reset_notify_res = xTaskNotifyWaitIndexed(SENSOR_RESET_NOTIFY_INDEX, 0U, 0U, NULL, 0U);
+
+        if (reset_notify_res == pdTRUE)
+        {
+            sensor_period_min = UINT32_MAX;
+            sensor_period_max = 0;
+        }
+
+        if (is_first_sample)
+        {
+            previous = current;
+            is_first_sample = false;
+            continue;
+        }
+
+        period = current - previous;
+        previous = current;
+
+        if (period < sensor_period_min)
+        {
+            sensor_period_min = period;
+        }
+
+        if (period > sensor_period_max)
+        {
+            sensor_period_max = period;
         }
     }
 }
@@ -691,12 +815,11 @@ void vFastTask(void *pvParameters)
     BaseType_t xWasDelayed;
     uint32_t previous, current, period;
 
-    uint32_t counter = 0;
+    bool is_first_sample = true;
 
     xLastWakeTime = xTaskGetTickCount();
     for (;;)
     {
-        counter++;
         xWasDelayed = xTaskDelayUntil(&xLastWakeTime, xDelay);
         current = DWT->CYCCNT;
         if (xWasDelayed == pdFALSE)
@@ -704,9 +827,18 @@ void vFastTask(void *pvParameters)
             fast_overrun_counter++;
         }
 
-        if (counter == 1)
+        BaseType_t reset_notify_res = xTaskNotifyWaitIndexed(FAST_RESET_NOTIFY_INDEX, 0U, 0U, NULL, 0U);
+
+        if (reset_notify_res == pdTRUE)
+        {
+            fast_period_min = UINT32_MAX;
+            fast_period_max = 0;
+        }
+
+        if (is_first_sample)
         {
             previous = current;
+            is_first_sample = false;
             continue;
         }
 
@@ -721,11 +853,6 @@ void vFastTask(void *pvParameters)
         if (period > fast_period_max)
         {
             fast_period_max = period;
-        }
-
-        if (counter >= 1000U)
-        {
-            vTaskSuspend(NULL);
         }
     }
 }
@@ -806,7 +933,7 @@ int main(void)
     xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
     configASSERT(xSensorHandle);
 
-    TaskHandle_t xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
+    xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
     configASSERT(xCanTxHandle);
 
     xFastHandle = xTaskCreateStatic(vFastTask, "FAST_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_FAST_TASK, xFastStack, &xFastTaskBuffer);

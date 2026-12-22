@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-22
+
+**Morning:**
+- Finished implementation of the Step 1: periodic tasks. Predictions and flashing are next.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-21
 
 **Morning:**
