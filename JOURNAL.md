@@ -36,6 +36,7 @@
 - Started deriving the Step 2: the shortest supervisor window, heartbeat and its task period, LSI, PR and RL, the minimum timeout, maximum fault-reaction time.
 
 **Evening:**
+- Derived the Question 3: when to start the IWDG, Question 4: the supervisor's priority, and Question 5: does starting the IWDG switch on LSI.
 
 **Problems encountered:**
 - (None today) etc
