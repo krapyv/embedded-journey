@@ -111,13 +111,6 @@ typedef struct
     const char *help;
 } CMD_Entry_t;
 
-/* LED task limits */
-#define LED_HALF_MS_MIN 50U
-
-// portMAX_DELAY causes the danger that a blink task never wakes up by itself
-// 60 000 ms rules that out completely: it becomes 60 000 ticks, far from 0xFFFFFFFF
-#define LED_HALF_MS_MAX 60000U
-
 /*Sensor task limits*/
 #define SENSOR_MS_MIN 60U
 

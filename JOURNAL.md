@@ -33,6 +33,7 @@
 
 **Morning:**
 - Checked the breadboard circuit and measured the Step 1.
+- Started deriving the Step 2: the shortest supervisor window, heartbeat and its task period, LSI, PR and RL, the minimum timeout, maximum fault-reaction time.
 
 **Evening:**
 
