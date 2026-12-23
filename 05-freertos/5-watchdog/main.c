@@ -489,7 +489,7 @@ void vCanTxTask(void *pvParameters)
                         mcp2515_read_status(&read_status, 1U);
                         read_status_counter++;
 
-                        // try max 5 times
+                        // try max 4 times
                         // if no, the SPI link died and something else has happened
                         if (read_status_counter < 5)
                         {

@@ -16,7 +16,7 @@
 #define SENSOR_QUEUE_LENGTH 1U
 #define SENSOR_QUEUE_ITEM_SIZE sizeof(SensorReading_t)
 
-#define SENSOR_TASK_PERIOD_MS 500U
+#define SENSOR_TASK_PERIOD_MS 100U
 
 #define UART_TX_BUFFER_SIZE 512U
 
@@ -121,9 +121,8 @@ typedef struct
 /*Sensor task limits*/
 #define SENSOR_MS_MIN 60U
 
-// 10 000 ms is a bench limit
-// a real network would fix this value by agreement with the receivers
-#define SENSOR_MS_MAX 10000U
+// changed from 10000 to 500 in order to have the sensor period in the 570 ms window
+#define SENSOR_MS_MAX 500U
 
 typedef enum
 {

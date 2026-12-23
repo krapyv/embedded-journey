@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-11-23
+
+**Morning:**
+- Checked the breadboard circuit and measured the Step 1.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-22
 
 **Morning:**
