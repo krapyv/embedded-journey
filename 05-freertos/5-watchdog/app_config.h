@@ -34,6 +34,7 @@
 #define PRIORITY_FAST_TASK 4U
 #define PRIORITY_SENSOR_TASK 3U
 #define PRIORITY_CAN_TX_TASK 2U
+#define PRIORITY_HOG_TASK 2U // for fault command
 #define PRIORITY_COMMAND_TASK 1U
 // must be >= configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY
 #define USART_IRQ_PRIORITY 6U
@@ -43,9 +44,12 @@
 // notify indices
 #define CMD_NOTIFY_INDEX 1U
 #define FAST_RESET_NOTIFY_INDEX 1U
+#define FAST_FAULT_INDEX 3U
 #define CAN_TX_RESET_NOTIFY_INDEX 1U
 #define SENSOR_NOTIFY_INDEX 1U
 #define SENSOR_RESET_NOTIFY_INDEX 2U
+#define SENSOR_FAULT_INDEX 3U
+#define HOG_FAULT_INDEX 3U
 
 // task notification bits
 #define CMD_NOTIFY_LINE 0x01U
@@ -120,6 +124,10 @@ typedef struct
 // changed from 10000 to 500 in order to have the sensor period in the 570 ms window
 #define SENSOR_MS_MAX 500U
 
+/* fault handler limits */
+#define FAULT_HANDLER_MIN 1U
+#define FAULT_HANDLER_MAX 5U
+
 typedef enum
 {
     CAN_TX_FRESH = 0x00,
@@ -136,5 +144,14 @@ typedef enum
 } CHECK_IN_Bits_t;
 
 #define CHECK_IN_ORed (CHECK_IN_FAST | CHECK_IN_SENSOR | CHECK_IN_CAN | CHECK_IN_HEARTBEAT)
+
+typedef enum
+{
+    FAULT_NOTIFY_FAST_SPIN_FOREVER = 1,
+    FAULT_NOTIFY_SENSOR_TAKE_SEMAPHORE,
+    FAULT_NOTIFY_HOG_SPIN_FOREVER,
+    FAULT_CALL_DISABLE_INTERRUPTS,
+    FAULT_NOTIFY_FAST_PROLONG_10TH_BODY
+} FAULT_Commands_t;
 
 #endif // APP_CONFIG_H

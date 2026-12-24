@@ -40,6 +40,7 @@
 - Implemented the Step 3: the check-ins, event group, supervisor, CAN boot frame, 10 m normal run etc. 
 
 **Evening:**
+- Almost finished implementing the Step 4: fault command.
 
 **Problems encountered:**
 - (None today) etc

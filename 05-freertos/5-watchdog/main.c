@@ -69,6 +69,10 @@ static StackType_t xFastStack[STACK_TASK_DEPTH];
 static StaticTask_t xSupervisorTaskBuffer;
 static StackType_t xSupervisorStack[STACK_TASK_DEPTH];
 
+/* hog task (for fault command) */
+static StaticTask_t xHogTaskBuffer;
+static StackType_t xHogStack[STACK_TASK_DEPTH];
+
 // SPI mutex
 static SemaphoreHandle_t xSPISemaphoreHandle;
 static StaticSemaphore_t xSPISemaphoreBuffer;
@@ -79,6 +83,7 @@ static TaskHandle_t xFastHandle;
 static TaskHandle_t xSensorHandle;
 static TaskHandle_t xCanTxHandle;
 static TaskHandle_t xSupervisorHandle;
+static TaskHandle_t xHogHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
@@ -114,15 +119,21 @@ static TimerHandle_t xHeartbeatTimerHandle;
 static StaticTimer_t xHeartbeatBuffer;
 static const TickType_t xHeartbeatTimerPeriod = pdMS_TO_TICKS(HEARTBEAT_PERIOD_MS);
 
+// fault command
+static SemaphoreHandle_t xSensorFaultSemaphoreHandle;
+static StaticSemaphore_t xSensorFaultSemaphoreBuffer;
+
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t rate_handler(uint8_t argc, char *argv[]);
+static CMD_Status_t fault_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t stats_handler(uint8_t argc, char *argv[]);
 
 // lookup table
 static const CMD_Entry_t cmd_table[] = {
     {"help", help_handler, 0U, 0U, "lists all available commands"},
     {"rate", rate_handler, 1U, 1U, "<period_ms> - changes the sensor's period"},
+    {"fault", fault_handler, 1U, 1U, "<n> - selects the fault example"},
     {"stats", stats_handler, 0U, 0U, "- prints RX/line/error counters"}};
 
 static CMD_Status_t help_handler(uint8_t argc, char *argv[])
@@ -161,6 +172,48 @@ static CMD_Status_t rate_handler(uint8_t argc, char *argv[])
     }
 
     (void)xTaskNotifyIndexed(xSensorHandle, SENSOR_NOTIFY_INDEX, new_rate_val, eSetValueWithOverwrite);
+
+    return CMD_OK;
+}
+
+static CMD_Status_t fault_handler(uint8_t argc, char *argv[])
+{
+    configASSERT(argc == 1);
+
+    uint32_t new_fault_val = 0;
+
+    bool parse_result = parse_u32(argv[0], (uint32_t)FAULT_HANDLER_MIN, (uint32_t)FAULT_HANDLER_MAX, &new_fault_val);
+
+    if (!parse_result)
+    {
+        return CMD_BAD_ARGS;
+    }
+
+    if (new_fault_val == FAULT_NOTIFY_FAST_SPIN_FOREVER)
+    {
+        // notifies the fast task, the fast task spins forever
+        xTaskNotifyIndexed(xFastHandle, FAST_FAULT_INDEX, new_fault_val, eSetValueWithOverwrite);
+    }
+    else if (new_fault_val == FAULT_NOTIFY_SENSOR_TAKE_SEMAPHORE)
+    {
+        // notifies the sensor task, the sensor task takes a semaphore nobody gives using portMAX_DELAY
+        xTaskNotifyIndexed(xSensorHandle, SENSOR_FAULT_INDEX, new_fault_val, eSetValueWithOverwrite);
+    }
+    else if (new_fault_val == FAULT_NOTIFY_HOG_SPIN_FOREVER)
+    {
+        // notifies the hog task, the hog task spins forever
+        xTaskNotifyIndexed(xHogHandle, HOG_FAULT_INDEX, new_fault_val, eSetValueWithOverwrite);
+    }
+    else if (new_fault_val == FAULT_CALL_DISABLE_INTERRUPTS)
+    {
+        // calls the taskDISABLE_INTERRUPTS() and the hanlder spins
+        taskDISABLE_INTERRUPTS();
+    }
+    else if (new_fault_val == FAULT_NOTIFY_FAST_PROLONG_10TH_BODY)
+    {
+        // notifies the fast task, the fast task from then on makes every 10th body last 12 ms
+        xTaskNotifyIndexed(xFastHandle, FAST_FAULT_INDEX, new_fault_val, eSetValueWithOverwrite);
+    }
 
     return CMD_OK;
 }
@@ -727,6 +780,8 @@ void vSensorTask(void *pvParameters)
 
     uint8_t isInitFailed = 0;
 
+    uint32_t fault_notify_value;
+
     // init loop
     xLastSubWakeTime = xTaskGetTickCount();
 
@@ -758,6 +813,15 @@ void vSensorTask(void *pvParameters)
         process_res = BMP280_PROCESS_FAILED;
 
         BaseType_t wait_res = xTaskNotifyWaitIndexed(SENSOR_NOTIFY_INDEX, 0x00, ULONG_MAX, &sensor_notification_value, 0U);
+        BaseType_t fault_notify_res = xTaskNotifyWaitIndexed(FAST_FAULT_INDEX, 0, ULONG_MAX, &fault_notify_value, 0U);
+
+        if (fault_notify_res == pdTRUE)
+        {
+            if (fault_notify_value == FAULT_NOTIFY_SENSOR_TAKE_SEMAPHORE)
+            {
+                xSemaphoreTake(xSensorFaultSemaphoreHandle, portMAX_DELAY);
+            }
+        }
 
         if (wait_res == pdTRUE)
         {
@@ -854,8 +918,12 @@ void vFastTask(void *pvParameters)
     TickType_t xLastWakeTime;
     BaseType_t xWasDelayed;
     uint32_t previous, current, period;
+    uint32_t fault_notify_value;
 
     bool is_first_sample = true;
+    bool is_10th_body_prolonged = false;
+
+    uint8_t cycle_counter = 0;
 
     xLastWakeTime = xTaskGetTickCount();
     for (;;)
@@ -868,6 +936,21 @@ void vFastTask(void *pvParameters)
         }
 
         BaseType_t reset_notify_res = xTaskNotifyWaitIndexed(FAST_RESET_NOTIFY_INDEX, 0U, 0U, NULL, 0U);
+        BaseType_t fault_notify_res = xTaskNotifyWaitIndexed(FAST_FAULT_INDEX, 0, ULONG_MAX, &fault_notify_value, 0U);
+
+        if (fault_notify_res == pdTRUE)
+        {
+            if (fault_notify_value == FAULT_NOTIFY_FAST_SPIN_FOREVER)
+            {
+                for (;;)
+                {
+                }
+            }
+            else if (fault_notify_value == FAULT_NOTIFY_FAST_PROLONG_10TH_BODY)
+            {
+                is_10th_body_prolonged = true;
+            }
+        }
 
         if (reset_notify_res == pdTRUE)
         {
@@ -895,6 +978,17 @@ void vFastTask(void *pvParameters)
             fast_period_max = period;
         }
 
+        if (is_10th_body_prolonged)
+        {
+            cycle_counter++;
+
+            if (cycle_counter >= 10U)
+            {
+                while ((DWT->CYCCNT - current) <= 192000)
+                {
+                }
+            }
+        }
         // set the check-in bit
         xEventGroupSetBits(xCheckInEventGroupHandle, (EventBits_t)CHECK_IN_FAST);
     }
@@ -955,6 +1049,19 @@ void vSupervisorTask(void *pvParameters)
                 }
             }
         }
+    }
+}
+
+void vHogTask(void *pvParameters)
+{
+    (void)pvParameters;
+
+    // the Hog task can be notified only on fault 3, so there is no need to save its notification value
+    xTaskNotifyWaitIndexed(HOG_FAULT_INDEX, 0, ULONG_MAX, NULL, portMAX_DELAY);
+
+    // after the notification received, spin forever
+    for (;;)
+    {
     }
 }
 
@@ -1095,6 +1202,9 @@ int main(void)
     xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
     configASSERT(xCommandHandle);
 
+    xHogHandle = xTaskCreateStatic(vHogTask, "HOG_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_HOG_TASK, xHogStack, &xHogTaskBuffer);
+    configASSERT(xHogHandle);
+
     xHeartbeatTimerHandle = xTimerCreateStatic("HEARTBEAT_TIMER", xHeartbeatTimerPeriod, pdTRUE, (void *)0, vHeartbeatTimerCallback, &xHeartbeatBuffer);
     configASSERT(xHeartbeatTimerHandle);
 
@@ -1102,6 +1212,11 @@ int main(void)
     // the scheduler is not running yet, so the start command waits in the timer queue until the daemon runs for the first time
     BaseType_t heartbeat_start_result = xTimerStart(xHeartbeatTimerHandle, 0U);
     configASSERT(heartbeat_start_result);
+
+    // fault semaphore
+    // never given on purpose
+    xSensorFaultSemaphoreHandle = xSemaphoreCreateBinaryStatic(&xSensorFaultSemaphoreBuffer);
+    configASSERT(xSensorFaultSemaphoreHandle);
 
     vTaskStartScheduler();
 
