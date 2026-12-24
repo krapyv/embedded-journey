@@ -41,6 +41,7 @@
 
 **Evening:**
 - Almost finished implementing the Step 4: fault command.
+- Wrote a Linkedin post about two clock measurements - LSI and HSI error.
 
 **Problems encountered:**
 - (None today) etc
