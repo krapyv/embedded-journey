@@ -57,6 +57,7 @@ typedef enum
     LOG_BLINK_ID,
     LOG_SENSOR_ID,
     LOG_CAN_ID,
+    LOG_IWDG_ID,
     LOG_ID_COUNT
 } Log_ID;
 
@@ -123,5 +124,15 @@ typedef enum
     CAN_TX_STALE,
     CAN_TX_NO_DATA_YET,
 } CAN_TX_Status_t;
+
+typedef enum
+{
+    CHECK_IN_FAST = (1U << 0U),
+    CHECK_IN_SENSOR = (1U << 1U),
+    CHECK_IN_CAN = (1U << 3U),
+    CHECK_IN_HEARTBEAT = (1U << 4U),
+} CHECK_IN_Bits_t;
+
+#define HEARTBEAT_PERIOD_MS 100U
 
 #endif // APP_CONFIG_H

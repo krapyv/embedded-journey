@@ -1,4 +1,5 @@
 #include "core_cm4.h"
+#include "stm32f411.h"
 #include "FreeRTOS.h"
 #include "app_config.h"
 #include "uart.h"
@@ -6,12 +7,14 @@
 #include "i2c.h"
 #include "log.h"
 #include "bmp280.h"
+#include "iwdg.h"
 #include "led.h"
 #include "parse.h"
 #include "cmd_tokenizer.h"
 #include "queue.h"
 #include "task.h"
 #include "semphr.h"
+#include "event_groups.h"
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
@@ -71,6 +74,12 @@ static uint32_t lines_handled = 0;
 static volatile uint32_t rx_bytes = 0;
 static volatile uint32_t ring_buffer_full = 0;
 
+/* check-in event group */
+// variable to hold the handle of the created event group
+static EventGroupHandle_t xCheckInEventGroupHandle;
+// variable to hold the data associated with the created event group
+static StaticEventGroup_t xCreatedCheckInEventGroup;
+
 // DWT variables and overrun counters
 static uint32_t fast_period_max = 0;
 static uint32_t fast_period_min = UINT32_MAX;
@@ -88,6 +97,14 @@ static uint32_t spi_timeout_counter = 0;
 
 static bool fast_reset = false;
 static bool can_tx_reset = false;
+
+// IWDG variables
+static uint32_t reset_snapshot = 0;
+
+// software heartbeat timer
+static TimerHandle_t xHeartbeatTimerHandle;
+static StaticTimer_t xHeartbeatBuffer;
+static const TickType_t xHeartbeatTimerPeriod = pdMS_TO_TICKS(HEARTBEAT_PERIOD_MS);
 
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
@@ -672,6 +689,9 @@ void vCanTxTask(void *pvParameters)
                 log_printf((uint8_t)LOG_CAN_ID, "CAN TX dead\n");
             }
         }
+
+        // set the check-in bit
+        xEventGroupSetBits(xCheckInEventGroupHandle, (EventBits_t)CHECK_IN_CAN);
     }
 }
 
@@ -766,6 +786,9 @@ void vSensorTask(void *pvParameters)
             counter++;
         }
 
+        // set the check-in bit
+        xEventGroupSetBits(xCheckInEventGroupHandle, (EventBits_t)CHECK_IN_SENSOR);
+
         if (xTaskDelayUntil(&xLastMainWakeTime, xMainPeriod) == pdFALSE)
         {
             // resynchronization
@@ -854,6 +877,9 @@ void vFastTask(void *pvParameters)
         {
             fast_period_max = period;
         }
+
+        // set the check-in bit
+        xEventGroupSetBits(xCheckInEventGroupHandle, (EventBits_t)CHECK_IN_FAST);
     }
 }
 
@@ -871,6 +897,10 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask,
     }
 }
 
+void vHeartbeatTimerCallback(TimerHandle_t xHeartbeatTimer)
+{
+}
+
 int main(void)
 {
     SCB->CPACR = (0xFU << 20U);
@@ -883,8 +913,37 @@ int main(void)
     // enable CYCNT
     DWT->CTRL |= (1UL << 0U);
 
-    // register the hook
-    USART2_Register_Callback(custom_usart2_isr_hook);
+    // // register the hook
+    // USART2_Register_Callback(custom_usart2_isr_hook);
+
+    reset_snapshot = IWDG_reset_cause();
+
+    const char *reset_most_specific_flag;
+
+    // IWDGRSTF - Watchdog reset
+    if (reset_snapshot & (1UL << 29U))
+    {
+        reset_most_specific_flag = "Watchdog reset\n";
+    }
+    // SFTRSTF - Software reset
+    else if (reset_snapshot & (1UL << 28U))
+    {
+        reset_most_specific_flag = "Software reset\n";
+    }
+    // PORRSTF - Power-on
+    else if (reset_snapshot & (1UL << 27U))
+    {
+        reset_most_specific_flag = "Power-on\n";
+    }
+    // PINRSTF - Reset button
+    else if (reset_snapshot & (1UL << 26U))
+    {
+        reset_most_specific_flag = "Reset button\n";
+    }
+    else
+    {
+        reset_most_specific_flag = "Unknown reset\n";
+    }
 
     // set the NVIC priority for USART
     // >= configMAX_SYSCALL_INTERRUPT_PRIORITY
@@ -894,8 +953,6 @@ int main(void)
     // disabe EXTI15_10
     // 40 / 32 = 1, 40 % 32 = 8
     NVIC->ICER[1] = (1UL << 8U);
-
-    log_init();
 
     // BMP280
     // define and initialize structs
@@ -917,6 +974,14 @@ int main(void)
         .osrs_t = BMP280_OSRS_T_OVRSMP_1,
         .mode = BMP280_FORCED_MODE};
 
+    log_init();
+
+    // log_init();
+    usart2_write_string(reset_most_specific_flag, -1);
+
+    IWDG_Status_t iwdg_init_res = IWDG_init(IWDG_PRESCALER_64, 512U);
+    configASSERT(iwdg_init_res);
+
     BMP280_Status_t configure_res = BMP280_Configure(&hbmp, &hi2c, BMP280_I2C_ADDR, meas);
 
     configASSERT(configure_res == BMP280_OK);
@@ -928,8 +993,11 @@ int main(void)
     xSPISemaphoreHandle = xSemaphoreCreateMutexStatic(&xSPISemaphoreBuffer);
     configASSERT(xSPISemaphoreHandle);
 
-    // tasks creation
+    // create the event group
+    xCheckInEventGroupHandle = xEventGroupCreateStatic(&xCreatedCheckInEventGroup);
+    configASSERT(xCheckInEventGroupHandle);
 
+    // tasks creation
     xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
     configASSERT(xSensorHandle);
 
@@ -942,9 +1010,93 @@ int main(void)
     xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
     configASSERT(xCommandHandle);
 
+    xHeartbeatTimerHandle = xTimerCreateStatic("HEARTBEAT_TIMER", xHeartbeatTimerPeriod, pdTRUE, (void *)0, vHeartbeatTimerCallback, &xHeartbeatBuffer);
+    configASSERT(xHeartbeatTimerHandle);
+
+    // start the timer
+    xTimerStart(xHeartbeatTimerHandle, 0U);
+
     vTaskStartScheduler();
 
     for (;;)
     {
     }
 }
+
+// int main(void)
+// {
+//     SCB->CPACR = (0xFU << 20U);
+
+//     __DSB();
+//     __ISB();
+
+//     // globally enable the DWT features
+//     DCB->DEMCR |= (1UL << 24U);
+//     // enable CYCNT
+//     DWT->CTRL |= (1UL << 0U);
+
+//     // register the hook
+//     USART2_Register_Callback(custom_usart2_isr_hook);
+
+//     // set the NVIC priority for USART
+//     // >= configMAX_SYSCALL_INTERRUPT_PRIORITY
+//     NVIC->IPR[38] = (USART_IRQ_PRIORITY << 4U);
+//     usart2_init();
+
+//     // disabe EXTI15_10
+//     // 40 / 32 = 1, 40 % 32 = 8
+//     NVIC->ICER[1] = (1UL << 8U);
+
+//     log_init();
+
+//     // BMP280
+//     // define and initialize structs
+//     hi2c.channel = I2C_CHANNEL_1;
+//     hi2c.scl_port = GPIOB;
+//     hi2c.scl_pin = 6;
+//     hi2c.sda_port = GPIOB;
+//     hi2c.sda_pin = 7;
+//     hi2c.state = I2C_STATE_IDLE;
+//     hi2c.sb_hits = 0;
+//     hi2c.stop_hits = 0;
+//     hi2c.start_pending_hits = 0;
+
+//     I2C_Init();
+//     spi_init(SPI_BR_8);
+
+//     BMP280_Ctrl_Meas_t meas = {
+//         .osrs_p = BMP280_OSRS_P_OVRSMP_1,
+//         .osrs_t = BMP280_OSRS_T_OVRSMP_1,
+//         .mode = BMP280_FORCED_MODE};
+
+//     BMP280_Status_t configure_res = BMP280_Configure(&hbmp, &hi2c, BMP280_I2C_ADDR, meas);
+
+//     configASSERT(configure_res == BMP280_OK);
+
+//     sensorQueue = xQueueCreateStatic(SENSOR_QUEUE_LENGTH, SENSOR_QUEUE_ITEM_SIZE, ucSensorQueueStorageArea, &xSensorStaticQueue);
+//     configASSERT(sensorQueue);
+
+//     // SPI semaphore creation
+//     xSPISemaphoreHandle = xSemaphoreCreateMutexStatic(&xSPISemaphoreBuffer);
+//     configASSERT(xSPISemaphoreHandle);
+
+//     // tasks creation
+
+//     xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
+//     configASSERT(xSensorHandle);
+
+//     xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
+//     configASSERT(xCanTxHandle);
+
+//     xFastHandle = xTaskCreateStatic(vFastTask, "FAST_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_FAST_TASK, xFastStack, &xFastTaskBuffer);
+//     configASSERT(xFastHandle);
+
+//     xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
+//     configASSERT(xCommandHandle);
+
+//     vTaskStartScheduler();
+
+//     for (;;)
+//     {
+//     }
+// }

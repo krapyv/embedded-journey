@@ -29,7 +29,22 @@
 
 ----------------------------------------------
 
-# 2026-11-23
+# 2026-12-24
+
+**Morning:**
+- Derived the Question 6: how does a UART command make another task hang.
+- Finished the Step 3: the IWDG driver - updated the existing IWDG driver, tested it, measured the LSI.
+- Halfway through the implementation of the check-ins, event group and supervisor.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
+# 2026-12-23
 
 **Morning:**
 - Checked the breadboard circuit and measured the Step 1.
