@@ -33,8 +33,11 @@
 
 **Morning:**
 - Derived the Question 6: how does a UART command make another task hang.
-- Finished the Step 3: the IWDG driver - updated the existing IWDG driver, tested it, measured the LSI.
+- Finished the IWDG driver - updated the existing IWDG driver, tested it, measured the LSI.
 - Halfway through the implementation of the check-ins, event group and supervisor.
+
+**Afternoon:**
+- Implemented the Step 3: the check-ins, event group, supervisor, CAN boot frame, 10 m normal run etc. 
 
 **Evening:**
 
