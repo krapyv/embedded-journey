@@ -35,6 +35,9 @@
 - Finished implementing the Step 4: fault command.
 - Tested and measured all 6 fault scenarios. The Week 33's project is done.
 
+**Afternoon:**
+- Completed the JOURNAL logs for 20.12, 21.12, 22.12 and partly for 23.12. 
+
 **Evening:**
 
 **Problems encountered:**
@@ -72,11 +75,52 @@
 **Evening:**
 - Derived the Question 3: when to start the IWDG, Question 4: the supervisor's priority, and Question 5: does starting the IWDG switch on LSI.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Step 2: supervisor window:**
+*Design decision:* Every participant checks in at the end of its cycle. That proves the task finished its work, not just that it woke up.
 
-**Root cause at the register level:**
--
+*Calculations:* Slowest entity CAN: 500 ms (measured jitter ≈ 0) + 33 ms (`stats` holding the log mutex) + abort path 4 passes * 2 * `vTaskDelay(2)` (<= 2 ticks each) = 16 ms + 2 log lines * 4.4 ms ≈ 9 ms (only one line actually prints in an abort cycle; kept for safety) = 558 ms. +20 % on the variable 58 ms only (the 500 ms was measured exact) = 570 ms window.
+
+*Problems encountered:* `rate` allowed `SENSOR_MS_MAX` = 10 000 ms, which would make the sensor the slowest entity.
+
+*Fix:* `SENSOR_MS_MAX` = 500 (500 + ~2ms conversion variation + one log line + <= 33 ms mutex wait ≈ 540, inside 570).
+
+**FreeRTOS Watchdog Supervisor - Step 2: heartbeat timer and the daemor priority:**
+*Problems encountered:* I proposed a 600 ms heartbeat, then 560 ms, and mixed it up with the CAN period.
+
+*Root cause:* The heartbeat is just another participant. Its check-in proves only that the timer daemor runs. Its rule: period + worst daemon delay <= 570 ms. 600 ms would leave some windows without a heartbeat and reset a healthy system. 560 ms fits by 10 ms and gains nothing, because a callback costs microseconds.
+
+*Problems encountered (priority):* `configTIMER_TASK_PRIORITY` was `configMAX_PRIORITIES - 1 = 4`, the top priority. Fault row 3 (a task above the daemon starves it) was untestable.
+
+*Design decision:* Heartbeat 100 ms, auto-reload. Daemon at priority 1, under fast, sensor and CAN.
+
+*Calculations:* Written bound 100 + 33 = 133 ms <= 570. The real delay is smaller (~5-10 ms):the callback never logs, so it never waits for the log mutex.
+
+**FreeRTOS Watchdog Supervisor - Step 2: IWDG PR/RL and fault reaction time:**
+*Calculations:* timeout = 4 * 2^PR * (RL + 1) / f_LSI, with PR = 4 (/64) with RL = 512:
+
+| LSI | Timeout |
+| --- | ------- |
+| 47 kHz | 698 ms (shortest) |
+| 32 kHz | 1026 ms |
+| 17 kHz | 1931 ms (longest) |
+
+* The highest LSI gives the shortest timeout. 698 - 570 = 128 ms of margin for the supervisor starting late.
+* Worst-case fault reaction ≈ 570 + 1931 ≈ 2.5 s. A task checks in, dies, the supervisor feeds one last time at the end of that window, then the IWDG counts down. Accepted; the 47/17 ≈ 2.8 LSI spread is the main cause, so a smaller RL would not help much.
+* t = 0 for the measurement is the last successfull feed, not the moment the supervisor decides to stop.
+
+**FreeRTOS Watchdog Supervisor - Step 2: start time, supervisor priority, LSI, fault injection:**
+*Design decision:*
+- IWDG started in `main()` (option A). Everything until the supervisor's first run must fit in 128 ms. The CAN task's first check-in comes 500 ms after `mcp2515_configure()` (~15-18 ms), so configure may take up to 70 ms. Option B (start on the supervisor's first run) would never arm the IWDG if a higher task hangs before that. The cost of A: an early failure becomes a reset loop, which the reset cause makes visible.
+
+- Supervisor at priority 5, `configMAX_PRIORITIES 6`. At 2 or 3, a spinning fast task (4) would stop it running: the board still resets, but with no message. A live supervisor doesn't prove the system is alive; a supervisor that feeds without looking at the bits would make the IWDG useless.
+- LSI: starting the IWDG with 0xCCCC forces LSI on. No `LSION` needed.
+- Fault commands: the command task can't run a fault itself without hanging. It notifies the target with `eSetValueWithOverwrite` on index 3 (the value says which fault, numbered from 1). Array size becomes 4. `fault 1` and `fault 5` share the fast task's index 3: the index is the mailbox, the value is the letter. Separate indices are only needed when two events can be pending and neither may be lost, which is why the `stats` reset keeps its own.
+
+*Problems encountered (init order):* My first sequence was: 0xCCCC -> wait for PVU/RVU -> 0x5555 -> write PR/RLR -> 0xAAAA.
+
+*Root cause:* PVU/RVU are set by my own writes to PR/RLR and take up to 5 LSI cycles to clear. Waiting before the writes passes instantly, and 0xAAAA right after the writes may reload the old 0xFFFF: with /64 that's ~8 s at 32 kHz instea of -1 s.
+
+*Fix:* 0xCCCC -> 0x5555 -> PR, RLR -> wait until `SR & 0x3 == 0` -> 0xAAAA. The default timeout during the sequence (/4, 0xFFF ≈ 349 ms at 47 kHz) is far longer than the sequence ( < 1 ms).
 
 # 2026-12-22
 
@@ -86,11 +130,20 @@
 **Evening:**
 - Wrote my predictions for the tasks' release times.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Step 1: sensor task and measured periods:**
+*Fix:* The sensor task got an overrun counter in its existing resync branch (resync = skip missed periods), a DWT period mesurement and a reset notification on index 2. The timestamp moved to directly after `xTaskDelayUntil`, before the resync branch and the notify check, so all three tasks measure the same instant.
 
-**Root cause at the register level:**
--
+*Prediction vs result:*
+* Lower tasks are released on ticks that are also fast releases (100 and 500 are multiples of 10). The fast task always delays them by the same amount, and a constant delay appears in both timestamps of a period and cancels.
+
+| Task | Predicted (cycles) | Measured (two stats windows) |
+| ---- | ------------------ | ---------------------------- |
+| Fast | 159 000 - 161 000 | 159 818 - 160 188 |
+| Sensor | 1 598 000 - 1 602 000 | 1 599 965 - 1 600 055 |
+| CAN | 7 998 000 - 8 002 000 | 8 000 000 - 8 000 002 |
+
+All overrun counters 0. candump: seq +5 per frame, counter + 1, status 0x00.
+
 
 # 2026-12-21
 
@@ -101,11 +154,79 @@
 - Continued designing the Step 1: fast task releases, delays, CAN TX Task.
 - Started adjusting the CAN TX task to the periodic task.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Step 1: rate monotonic priorities and the jitter prediction:**
+*Problems encountered:* Fast (10 ms) was at priority 2, below CAN (3) and sensor (4). For the priority-2 prediction I added up the higher tasks' blocked time (the 2 ms ms I2C sup-loop, "2 ms of SPI") and assumed ISRs cost 1 ms.
 
-**Root cause at the register level:**
--
+*Root cause:* A task waits only while a higher-priority task is running. The sensor's 2 ms subloop is mostly blocked in `xTaskDelayUntil`, and a 13-byte SPI load is tens of µs. The real long stretch was the CAN task's `log_printf`, which busy-waits on UART TX. ISRs cost hundreds of cycles, not 16 000.
+
+*Calculations:* Worst-case CAN log line `CAN TX ok, seq = ..., temp = ..., pres = ...` = 69 characters * 86.8 µs = approx. 6 ms = 96 000 cycles.A typical line (seq 300, temp 2315, press 101325) is 50 + `\r` = 51 characters = approx. 4.43 ms.
+
+*Design decision:* Rate-monotonic order: fast 4, sensor 3, CAN 2, command 1.
+
+*Prediction vs result (priority-2 analysis, never flashed at that order):*
+- A late start by d makes one period T + d and the next T - d, so the bound is symmetric: 160 000 +- 96 000 cycles.
+- Because 10 and 100 ms are harmonic and released by the same tick, the print starts a fixed k ms after a fast release, so the delay repeats every 100 ms instead of varying:
+
+| k (ms) | Delay of a fast release |
+| ------ | ----------------------- |
+| 0 | ≈ L = 4.43 ms |
+| 1-5 | 0 |
+| 6-9 | k + L - 10 (0.43 / 1.43 / 2.43 / 3.43 ms) |
+
+- k is set by `xLastMainWakeTime` mod 10 at boot, and the sensor's resync branch can change it at runtime. A measured max of ~160 300 at priority 2 wouldn't mean anything is broken; the phase may just miss the print.
+- At priority 4 the prediction became +- 500 cycles (ISRs only).
+
+**FreeRTOS Watchdog Supervisor - Step 1: making the CAN task periodic:**
+*Problems encountered:* CAN TX blocked on `xQueueReceive(..., portMAX_DELAY)`, so its rate was whatever the sensor produced. If the sensor hung, two check-ins would go missing and the supervisor couldn't name the culprit. I first thought an empty mailbox meant the frame should be skipped, and later that `xQueueReceive(..., 500 ms)` would give a 500 ms period.
+
+*Root cause:*
+- A receive with a timeout returns as soon as data arrives, so it isn't periodic; the 500 ms only applies when the sensor is silent.
+- A cyclic frame must leave every 500 ms no matter what. Receivers run timeout monitoring, and a missing frame says the whole ECU is dead, not just its sensor.
+
+*Design decision:*
+- `xTaskDelayUntil(500 ms)` sets the rhythm, and the mailbox is read with timeout 0, consuming (receive, not peek). Then "empty" means "nothing new since my last send", which gives staleness detection for free.
+- On empty, still send, with the last valid value and a status flag (zeros would look like a real 0 degrees C reading).
+- Byte 6 used to carry the sensor `seq` (+5 per frame now); it became the CAN task's own `uint8_t` alive counter (+1 per frame, wraps by itself). Byte 7 is the status. My first idea was to give byte 7 only to the flag, but then nothing in the frame changes while the sensor is stale,and lost frames or reboots would be invisible.
+
+| Byte | Content |
+| ---- | ------- |
+| 0-1 | temperature int16|
+| 2-5 | pressure uint32 |
+| 6 | CAN alive counter, +1 every frame |
+| 7 | status: 0x00 fresh, 0x01 stale, 0x02 no data yet |
+
+ID 0x100, period 500 ms. 0x02 can never come back once the first reading has arrived. It covers a BMP280 init failure, a sensor hang before its first reading, and the first frame at t ≈ 0.
+
+*Problems encountered (implementation):*
+1. `pxPreviousDelayWakeTime` was never initialized.
+2. `prev_reading = current_reading` ran after every load.
+3. The log printed the counter one ahead, `prev_reading` garbage on a 0x02 frame, and `%lu` for a `uint8_t`.
+4. `alive_counter - 1` went wrong at the wrap.
+5. `%#x` printed 0 without a `0x` prefix.
+
+*Root cause:*
+1. Days-away first wake, or back-to-back sends until it caught up.
+2. On a no-data cycle that copied uninitialized stack bytes and set `is_prev_reading`, so the next frame was 0x01 with random temp/press.
+4. Promoted to int: 0 - 1 = -1 -> prints 4294967295 every 256th frame.
+
+*Fix:* Wake time set after `mcp2515_configure()`. `prev_reading` updated only a fresh reading and zero-initialized. Log `(uint8_t)(alive_counter - 1)` with `0x%02X`. Period measurement and overrun counter added, as in the fast task.
+
+**FreeRTOS Watchdog Supervisor - Step 1: reset notifications instead of shared flags:**
+*Problems encountered:*
+1. The first `stats` guard was inverted: it printed periods only when there were no samples, and the overrun line was inside the guard.
+2. The reset used two `bool` flags, set by the command task and cleared by the tasks.
+3. `xTaskNotifyIndexed(vFastTask, ...)` passed the task function.
+
+*Root cause:*
+2. Two writers on one variable, and the flags weren't `volatile`.
+3. A flash code address used as a TCB pointer: a fault or corrupted kernel state. The CAN handle was a `main()` local that `stats` couldn't see.
+
+*Fix:*
+- Each task gets an `eNoAction` notification, read with `xTaskNotifyWaitIndexed(idx, 0, 0, NULL, 0)` right after its timestamp. The kernel sets and clears it atomically, so there's no shared variable and no `volatile` question. It doesn't wake the task early, so the raster is untouched.
+- File-scope handles, set before the scheduler starts. If `stats` runs before a task reaches its loop, the notification stays pending; nothing is lost.
+- `configTASK_NOTIFICATION_ARRAY_ENTRIES 3`: index 0 is left for stream/message buffers and the non-indexed API, index 1 is the sensor's rate, index 2 is the sensor's reset.
+
+*Calculations:* `stats` holds the log mutex for ~12-15 lines * ~25 characters * 87 µs ≈ 26-33 ms. `LOG_PRINTF_TAKE_TIMEOUT_MS` is 55 ms, so CAN lines wait but aren't dropped. That's up to ~33 ms of CAN check-in delay for the window.
 
 # 2026-12-20
 
@@ -121,11 +242,29 @@
 **Evening:**
 - Continued implementing and deriving the Step 1.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Step 1: measuring the fast task's period correctly:**
+*Problems encountered:* The first version of `vFastTask` took `start = CYCCNT` before `xTaskDelayUntil` and `end` after it. `uint32_t counter` had no initializer, `min/max` were locals that `stats` couldn't see, and the task suspended itself after 1000 cycles.
 
-**Root cause at the register level:**
--
+*Root cause:*
+- `end - start` measured the time spent blocked, roughly T minus the body and the preemption. It moves the opposite way to what matters: a longer body or more preemption makes it shorter, and on an overrun the call doesn't block, so the sample is ~0.
+- The uninitialized counter could trigger the 1000 check on the first pass or much later.
+- Once suspended, the task is gone, and in Step 3 it has to check in every cycle.
+
+*Fix:* One timestamp per cycle, taken right after `xTaskDelayUntil` returns (release + latency). Period = `current - previous`. The first cycle is skipped because `previous` holds nothing valid yet. `min/max/overrun` counter at file scope. The suspend is removed and the first-sample counter is replaced by a `bool is_first sample`.
+
+**FreeRTOS Watchdog Supervisor - Step 1: resetting the measurement window:**
+*Problems encountered:* Deleting the suspend turns min/max into "every period since boot", so a single overrun from 20 minutes ago stays in max forever. I first misread "window" and then thought that min and max are always from different moments anyway.
+
+*Root cause:* A window is the set of samples min and max describe. Running extremes are normally from different samples, so that part isn't a risk. A genuinely torn pair exists only at a reset: two separate stores, so `stats` can read between them.
+
+*Design decision:*
+- The `stats` command requests a reset after printing, so each `stats` shows the window since the previous one.
+- The task itself does the reset, keeping the single-writer rule.
+- `stats` prints "no samples yet" when `(min == UINT32_MAX) || (max == 0)`. My first version had `&&`, which would miss exactly the two torn cases I'd listed (`UINT32_MAX` + old max, and old min + 0).
+- One torn case no test can catch: old min + new max from the first sample. Both are real numbers. That's harmless for a debug print.
+- No first-sample skip after a reset: previous is the timestamp of a real release, so the next period is a genuine sample. The skip is only needed at a boot.
+
+*Problems encountered (interleaving):* My first lost-update interleaving put the command task's reset while the fast task was blocked. That doesn't lose anything; it's just the first sample of the new window.
 
 # 2026-12-19
 
