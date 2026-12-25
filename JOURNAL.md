@@ -37,14 +37,87 @@
 
 **Afternoon:**
 - Completed the JOURNAL logs for 20.12, 21.12, 22.12 and partly for 23.12. 
+- Completed the JOURNAL logs for 23.12, 24.12 and 25.12.
 
 **Evening:**
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Row 0: healthy 10-minut run:**
+*Verification:* One reset line at boot, no "CHECK-IN missing", all overrun counters 0, PC13 toggling every 100 ms, CAN counter continuous through 255 -> 0. Stressed with repeated stats (the longest normal dealy in the window math), `rate 500` (the slowest allowed sensor period) and long GDB halts (the freeze works in the full system). The "Software reset" line came from GDB/flashing.
 
-**Root cause at the register level:**
--
+*Measurements:*
+
+| Name | Step 1 | With supervisor |
+| ---- | ------ | --------------- |
+| Fast jitter | +-185 cycles | +-1400 |
+| Sensor jitter | +-20-55 | +-1172 |
+| Sensor max at `rate 500` | - | 8 001 172 |
+
+The supervisor body (~1200 cycles ≈ 75 µs) now runs first whenever it's due together with them. `seq` stepped +1 at `rate 500` and +1/+2 at 400, matching 500/500 and 500/400.
+
+*Final soak (after all fault tests, final code):* 1176 CAN frames in one unbroken run (~10 min), counter +1 every frame through four wraps, `seq` +5 every frame, status always fresh, no missing check-ins, no resets. About 1000 feed decisions with no false alarm.
+
+**FreeRTOS Watchdog Supervisor - CAN boot frame and the HSI clock error:**
+*Design decision:* One frame, ID 0x101, DLC 1, sent once from TXB1 after a successful `mcp2515_configure()`. TXB1 is never reused, so none of the TXB0 pending/abort logic is needed. Data byte 0 = `(uint8_t)(reset_snapshot >> 24)`: all reset flags sig in bits 25-31, so no new enum is needed. A watchdog reset shows as `24` (IWDGRSTF + PINRSTF), the button as `04`.
+
+*Problems encountered:* The boot frame was also sent when configuration had failed.
+
+*Fix:* Moved into the success branch.
+
+*Verification:* Every reset-button press gave `101 [1] 04`, then the first 0x100 frame with the counter back at 00.
+
+*Measurements:* `candump -t -d` showed ≈ 510.0-510.4 ms between frames, while `stats` showed exactly 8 000 000 cycles. 500 / 510.1 * 16 MHz ≈ 15.68 MHz: the HSI runs ~2% slow. SysTick and CYCCNT share that clock, so only the PC's clock can show it. Effect: the 570 ms window is really ~581 ms (still under the 698 ms minimum), so the predicted message -> reset gap becomes 1008 - 581 ≈ 427 ms. The second gap after boot is always ~517 ms: the first cycle has nothing pending and nothing to log, and from then on the "CAN TX ok" line delays the frame by a constant ~7 ms, which cancels.
+
+**FreeRTOS Watchdog Supervisor - Step 3: the `fault <n>` command:**
+*Design decision:*
+
+| n | Handler | Target |
+| - | ------- | ------ |
+| 1 | notify fast, index 3, value 1 | spin forever, before its check-in |
+| 2 | notify sensor, index 3, value 2 | take a binary semaphore that is never given, `portMAX_DELAY` |
+| 3 | notify hog | hog task (priority 2, created at boot, blocked on its notification) spins forever |
+| 4 | command task itself | `taskDISABLE_INTERRUPTS()` and spin |
+| 5 | notify fast, index 3, value 5 | every 10th body lasts 12 ms (CYCCNT >= 192 000 from `current`), just before the check-in |
+
+* The fault check goes right after the reset notification check, after the timestamp, so it can't disturb the period measurement.
+* The semaphore must be binary (created empty): a mutex is created available, so the first take would succeed and nothing would hang. Comment: never given on purpose. `INCLUDE_vTaskSuspend 1`, so `portMAX_DELAY` really is forever.
+
+*Problems encountered:*
+1. `cycle_counter` never went back to 0.
+2. The row-4 handler disabled interrupts and returned.
+3. The sensor task waited on `FAST_FAULT_INDEX`.
+
+*Root cause:*
+1. Once >= 10, every body would last 12 ms, so the 10 ms task never blocks and starvs everything below priority 4: a reset, the opposite of row 5's goal.
+2. The next `xTaskNotifyWaitIndexed` critical section exits with BASEPRI = 0 and re-enables interrupts, so the fault would vanish.
+3. Worked only because both indices are 3.
+
+*Fix:* Reset the counter to 0 after the long body; add a `for(;;)` right after `taskDISABLE_INTERRUPTS()`; use `SENSOR_FAULT_INDEX`.
+
+**FreeRTOS Watchdog Supervisor - Fault matrix rows 1-5:**
+*Prediction vs result:*
+
+| Row | Prediction | Measured |
+| --- | ---------- | -------- |
+| 1 fast spins | I first predicted sensor, CAN, heartbeat missing; the fast task too (it spins before checking in) | fast, sensor, CAN, heartbeat missing at ~960 ms -> reset; 421 ms message -> reset; candump `101 [1] 24`|
+| 2 sensor blocked | only sensor missing, CAN status 0x01 (I first wrote "100 % CPU"; a blocked task uses 0 %) | sensor missing; CAN resent seq 953 with status 0x01; reset 424 ms later |
+| 3 hog at 2 | I first predicted no reset (command task has no check-in); corrected: the daemon at priority 1 is starved | heartbeat missin only, CAN kept running; reset 422 ms later |
+| 4 interrupts off | no message (the supervisor can't run), still a reset | reset 623 ms after the command (range 430-1010) |
+| 5 12 ms body | 10 overruns/s, max ≈ 192 000, min ≈ 128 000 (I first used jitter-style values ~1200 / 194 000) | overruns 20 -> 146 over ~12.5 (25 CAN frames) = 10/s; max 192 852, min 125 960; nothing missing, no reset |
+
+All messages -> reset gaps fall within 6 ms of the 427 ms prediction.
+
+**FreeRTOS Watchdog Supervisor - Row 6: feeding from a timer callback (counter-example):**
+*Problems encountered:* The brief's row (repeat fault 1) no longer works. With the daemon at priority 1, a spinning fast task also starves the callback, so the board would reset anyway.
+
+*Fix:* Use fault 2. The blocked sensor task leaves the CPU free, so the callback keeps running. `IWDG_kick()` was moved from the supervisor into the heartbeat callback temporarily.
+
+*Prediction vs result:* Predicted "Sensor task CHECK-IN missing", then no reset. Measured: the message at 688 ms, then CAN resending seq 204 with status 0x01 forever, and "No watchdog reset within 5 s".
+
+| Name | Feed in supervisor (row 2) | Feed in timer callback (row 6) |
+| ---- | -------------------------- | ------------------------------ |
+| Missing message | Yes | Yes |
+| Watchdog reset | after 1383 ms | never |
+| CAN data | Stale, then fresh after reboot | seq 204 stale forever |
 
 # 2026-12-24
 
@@ -60,11 +133,65 @@
 - Almost finished implementing the Step 4: fault command.
 - Wrote a Linkedin post about two clock measurements - LSI and HSI error.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Watchdog Supervisor - Step 3: IWDG driver:**
+*Design decision:* I finished the existing August priver instead of rewriting it, then moved it onto `stm32f411.h`. Added `IWDG_RegDef_t` (0x40003000: KR, PR, RLR, SR) and `DBGMCU_RegDef_t` (0xE0042000: IDCODE, CR, APB1_FZ, APB2_FZ). The base pointer was removed from the handle (only one IWDG exists, and a forgotten pointer would write to a random address), so `IWDG_kick(void)` takes nothing. `IWDG_init(pr, rlr)` returns a status.
 
-**Root cause at the register level:**
--
+*Problems encountered:*
+1. I didn't understand `*(wdg->IWDG_BASE_REG + 0)`.
+2. The timeout loop returned silently on failure.
+3. `error: 'IWDG' undeclared`.
+
+*Root cause:*
+1. Pointer arithmetic counts in elements: `+1` = 4 bytes = PR at 0x04. `+0` does nothing.
+2. With a dead LSI the IWDG doesn't count either, so a loop without a timeout would hang forever. I had wrongly claimed the running IWDG would reset the board. The timeout stas, but a silent return leaves the system unprotected without anyone knowing.
+3. `#include "core/stm32f411.h"` in quotes found the driver's own submodule copy of the header (without IWDG) before any `-I` path.
+
+*Fix:*
+- `IWDG_ERROR` on timeout and on `rlr & ~0xFFF` (RLR is 12 bits).
+- `configASSERT(IWDG_init(...) == IWDG_OK)` in `main()`. My first version asserted on the raw result, but `IWDG_OK` = 0, so it failed exactly on success: a boot loop of "Watchdog reset".
+- Removed the core submodule from the IWDG repo (`git submodule deinit -f core`, `git rm core`), switched to `#include "stm32f411.h"` from `DRIVERS/core`, and added a README note.
+- KR is written with `=` (write-only, reads 0). No clock enable is needed: the IWDG runs from LSI.
+- `DBGMCU->APB1_FZ |= DBG_IWDG_STOP` (bit 12) is the first line of `IWDG_init()`, so it can't be forgotten or misordered. `|=` because the register holds other freeze bits.
+- `(void)` parameter lists, `0xFFFU`/`0x03U`.
+
+*Design decision (debugger):* The IWDG freezes while GDB halts the core. Fault tests are unaffected: spinning or interrupt-disabled code is still running, so the IWDG keeps counting.
+
+**FreeRTOS Watchdog Supervisor - Step 3: reset cause:**
+*Design decision:*
+- `IWDG_reset_cause()` copies `RCC->CSR`, sets RMVF (bit 24, `|=` because CSR holds LSION), and returns the snapshot. Without clearing, flags pile up and every later boot would say IWDG.
+- `main()` decodes with `else if`, most specific first: IWDGRSTF (29) -> SFTRSTF (28) -> PORRSTF (27) -> PINRSTF (26). PINRSTF is set by every internal reset because NRST is pulled low.
+- The snapshot is a file-scope `static uint32_t`, written once before the scheduler, read later by the CAN task. No mutex or `volatile` needed.
+
+*Problems encountered:* `reset_most_specific_flag` had no default.
+
+*Fix:* Start as `const char *` "Unknown reset".
+
+*Verification (driver test, IWDG started, never fed):* Power-on reported on replug (the first lines were garbled by supply bounce), the reset button reported as pin reset, then "Watchdog reset" roughly every second. No reset while halted in GDB.
+
+*Measurements (LSI):* A Python script timestamped 20 consecutive "Watchdog reset" lines: T = 1009.5 ms -> f_LSI = 32 832 / T = 32 522 Hz, inside 17-47 kHz. Boot and print time (~1-2 ms) are negligible. PR/RL stay sized for the full range, because LSI varies with temperature and chip.
+
+**FreeRTOS Watchdog Supervisor - Step 3: check-ins, heartbeat timer and supervisor:**
+*Design decision:*
+- Check-ins: an event group with 4 bits (FAST, SENSOR, CAN, HEARTBEAT). `xEventGroupSetBits` is atomic in the kernel, while a plain `flags |= bit` from four writers can lose a check-in.
+* Fast and CAN check in on the last line of the loop. CAN also checks in when config failed or the link is dead, because the task itself is alive.
+* Sensor checks in just before its main `xTaskDelayUntil`.
+* Heartbeat checks in from its callback after the PC13 toggle.
+
+- Read-and-clear in one call: `xEventGroupClearBits()` returns the bits before clearing. `GetBits` then `ClearBits` could erase a check-in that arrives in between.
+- Heartbeat: no task of its own. The daemon runs the callback, and an extra task would only prove the extra task is alive. Created with `xTimerCreateStatic` (100 ms, auto-reload) and `xTimerStart(h, 0)` before the scheduler (the command waits in the timer queue). `timer.c` and `event_groups.c` added to SRC, `configUSE_TIMERS 1`.
+- Supervisor (priority 5, every 570 ms with `xTaskDelayUntil`): all 4 bits set -> feed. Otherwise print each missing name once and never feed again, even if the bit comes back.
+
+*Problems encountered:*
+1. The UART callback was still commented out from the driver test.
+2. `vSupervisorTask(void)` instead of `(void *pvParameters)`.
+3. A literal `0xFU` instead of `CHECK_IN_ORed` in the clear.
+4. `configMAX_SYSCALL_INTERRUPT_PRIORITY 6 << (8 - configPRI_BITS)` without brackets.
+
+*Root cause:*
+3. A fifth participant would never be cleared, so it would look alive forever.
+4. Can expad wrongly inside a larger expression.
+
+*Fix:* All corrected. `USART_IRQ_PRIORITY` moves to 6 to stay >= the syscall limit.
 
 # 2026-12-23
 
