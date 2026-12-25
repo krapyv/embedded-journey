@@ -208,6 +208,10 @@ static CMD_Status_t fault_handler(uint8_t argc, char *argv[])
     {
         // calls the taskDISABLE_INTERRUPTS() and the hanlder spins
         taskDISABLE_INTERRUPTS();
+
+        for (;;)
+        {
+        }
     }
     else if (new_fault_val == FAULT_NOTIFY_FAST_PROLONG_10TH_BODY)
     {
@@ -813,7 +817,7 @@ void vSensorTask(void *pvParameters)
         process_res = BMP280_PROCESS_FAILED;
 
         BaseType_t wait_res = xTaskNotifyWaitIndexed(SENSOR_NOTIFY_INDEX, 0x00, ULONG_MAX, &sensor_notification_value, 0U);
-        BaseType_t fault_notify_res = xTaskNotifyWaitIndexed(FAST_FAULT_INDEX, 0, ULONG_MAX, &fault_notify_value, 0U);
+        BaseType_t fault_notify_res = xTaskNotifyWaitIndexed(SENSOR_FAULT_INDEX, 0, ULONG_MAX, &fault_notify_value, 0U);
 
         if (fault_notify_res == pdTRUE)
         {
@@ -987,6 +991,8 @@ void vFastTask(void *pvParameters)
                 while ((DWT->CYCCNT - current) <= 192000)
                 {
                 }
+
+                cycle_counter = 0;
             }
         }
         // set the check-in bit
@@ -1084,6 +1090,7 @@ void vHeartbeatTimerCallback(TimerHandle_t xHeartbeatTimer)
     (void)xHeartbeatTimer;
 
     led_toggle_bsrr(&ledHandlePC13);
+
     // set the check-in bit
     xEventGroupSetBits(xCheckInEventGroupHandle, (EventBits_t)CHECK_IN_HEARTBEAT);
 }

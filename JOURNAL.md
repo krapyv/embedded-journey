@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-25
+
+**Morning:**
+- Finished implementing the Step 4: fault command.
+- Tested and measured all 6 fault scenarios. The Week 33's project is done.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-24
 
 **Morning:**
