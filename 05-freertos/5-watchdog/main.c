@@ -134,7 +134,7 @@ static const CMD_Entry_t cmd_table[] = {
     {"help", help_handler, 0U, 0U, "lists all available commands"},
     {"rate", rate_handler, 1U, 1U, "<period_ms> - changes the sensor's period"},
     {"fault", fault_handler, 1U, 1U, "<n> - selects the fault example"},
-    {"stats", stats_handler, 0U, 0U, "- prints RX/line/error counters"}};
+    {"stats", stats_handler, 0U, 0U, "- prints min/max CYCCNT, RX/line/error counters"}};
 
 static CMD_Status_t help_handler(uint8_t argc, char *argv[])
 {
