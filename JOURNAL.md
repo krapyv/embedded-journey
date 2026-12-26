@@ -34,7 +34,8 @@
 **Morning:**
 - Wrote the README.md for the Watchdog Week 33 project.
 
-**Evening:**
+**Afternoon / Evening:**
+- Started and finished learning the theory about periodic tasks (releases, periods, starts), supervisor window, heartbeat and heartbeat timer, heartbeat period, notification with two pending events on the same index. The Week 33 is done.
 
 **Problems encountered:**
 - (None today) etc

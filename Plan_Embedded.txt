@@ -256,7 +256,7 @@ Week	Topic	Morning Practice	Evening Theory	Project
 30	Queues, semaphores	Task-to-task communication	Priority inversion	Sensor reader task ✅
 31	Mutexes, event groups	Shared resource protection	Deadlock detection	Printf mutex ✅
 32	Task notifications ✅	Faster than semaphores	Benchmark	Command processor ✅
-33	Software timers	Periodic tasks	Timer accuracy	Watchdog timer
+33	Software timers	✅ Periodic tasks	Timer accuracy	Watchdog timer ✅
 34	Stack management	Measure stack usage	Stack overflow detection	Task monitor
 35	Low-power RTOS (tickless)	Sleep mode integration	Power optimization	Battery device
 36+ Add a dedicated LIN bus week. LIN is on every door module, seat controller, and body control module in a modern car. It is simpler than CAN and appears constantly in junior automotive job descriptions. One week is enough — polling driver, master task, slave response.
