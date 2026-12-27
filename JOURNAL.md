@@ -29,6 +29,20 @@
 
 ----------------------------------------------
 
+# 2026-12-27
+
+**Morning:**
+- Explained out loud the IWDG project, noted the gaps and what I could do better.
+- Did the Job survey and analyzed the job postings. The Application start deadline is April 1st, should start after the CAN hub project.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-26
 
 **Morning:**
