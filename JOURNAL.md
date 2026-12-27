@@ -42,6 +42,7 @@
 **Evening:**
 - Finished the paper design. The Part A coding begins.
 - Starting implementing the Part A: copied the project, removed the fault IWDG and hog.
+- Remind myself the CAN arbitration and dominant/recessive.
 
 **Problems encountered:**
 - (None today) etc
