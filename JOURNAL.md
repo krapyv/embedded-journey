@@ -36,6 +36,9 @@
 - Did the Job survey and analyzed the job postings. The Application start deadline is April 1st, should start after the CAN hub project.
 - Learnt the theory of Stack management, stack usage measuring and stack overflow detection.
 
+**Afternoon:**
+- Started designing the Task monitor project for the Week 34.
+
 **Evening:**
 
 **Problems encountered:**
