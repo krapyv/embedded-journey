@@ -40,6 +40,7 @@
 - Started designing the Task monitor project for the Week 34.
 
 **Evening:**
+- Finished the paper design. The Part A coding begins.
 
 **Problems encountered:**
 - (None today) etc
