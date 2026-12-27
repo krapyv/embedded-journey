@@ -41,6 +41,7 @@
 
 **Evening:**
 - Finished the paper design. The Part A coding begins.
+- Starting implementing the Part A: copied the project, removed the fault IWDG and hog.
 
 **Problems encountered:**
 - (None today) etc
