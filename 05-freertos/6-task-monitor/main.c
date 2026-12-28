@@ -69,6 +69,11 @@ static StackType_t xFastStack[STACK_TASK_DEPTH];
 static StaticTask_t xSupervisorTaskBuffer;
 static StackType_t xSupervisorStack[STACK_TASK_DEPTH];
 
+/* monitor task */
+static StaticTask_t xMonitorTaskBuffer;
+static StackType_t xMonitorStack[STACK_TASK_DEPTH];
+static TaskStatus_t xMonitorTaskStatusArr[MONITOR_MAX_TASKS];
+
 // SPI mutex
 static SemaphoreHandle_t xSPISemaphoreHandle;
 static StaticSemaphore_t xSPISemaphoreBuffer;
@@ -79,6 +84,7 @@ static TaskHandle_t xFastHandle;
 static TaskHandle_t xSensorHandle;
 static TaskHandle_t xCanTxHandle;
 static TaskHandle_t xSupervisorHandle;
+static TaskHandle_t xMonitorHandle;
 
 static uint32_t bad_cmd_lines = 0;
 static uint32_t lines_handled = 0;
@@ -117,7 +123,6 @@ static const TickType_t xHeartbeatTimerPeriod = pdMS_TO_TICKS(HEARTBEAT_PERIOD_M
 // forward declaration
 static CMD_Status_t help_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t rate_handler(uint8_t argc, char *argv[]);
-static CMD_Status_t fault_handler(uint8_t argc, char *argv[]);
 static CMD_Status_t stats_handler(uint8_t argc, char *argv[]);
 
 // lookup table
@@ -961,6 +966,49 @@ void vSupervisorTask(void *pvParameters)
     }
 }
 
+void vMonitorTask(void *pvParameters)
+{
+    (void)pvParameters;
+
+    TickType_t xLastWakeTime;
+    const TickType_t xDelay = pdMS_TO_TICKS(MONITOR_DELAY_MS); // 5 s
+    static volatile UBaseType_t uxReturnSize = 0;
+
+    xLastWakeTime = xTaskGetTickCount();
+
+    for (;;)
+    {
+        xTaskDelayUntil(&xLastWakeTime, xDelay);
+
+        uxReturnSize = uxTaskGetSystemState(xMonitorTaskStatusArr, MONITOR_MAX_TASKS, NULL);
+
+        if (uxReturnSize == 0)
+        {
+            // error, uxReturnSize equals to 0 if the value passed in the uxArraySize parameter was too small
+            log_printf((uint8_t)LOG_MONITOR_ID, "%s\n", "MONITOR: Error! Return size <= 0");
+        }
+        else
+        {
+            for (UBaseType_t i = 0; i < uxReturnSize; i++)
+            {
+                uint32_t stack_size = (xMonitorTaskStatusArr[i].pxEndOfStack - xMonitorTaskStatusArr[i].pxStackBase) + 1; // + 1 in words, the pointer subtraction already gives words
+                uint32_t peak_used = stack_size - (uint32_t)(xMonitorTaskStatusArr[i].usStackHighWaterMark);
+                uint32_t percentage = (peak_used * 100) / stack_size;
+
+                if (percentage >= MONITOR_WARN_PERCENTAGE)
+                {
+
+                    log_printf((uint8_t)LOG_MONITOR_ID, "WARN | %s | allocated: %lu, min free: %lu, peak used: %lu (%lu%%)\n", xMonitorTaskStatusArr[i].pcTaskName, stack_size, xMonitorTaskStatusArr[i].usStackHighWaterMark, peak_used, percentage);
+                }
+                else
+                {
+                    log_printf((uint8_t)LOG_MONITOR_ID, "%s | allocated: %lu, min free: %lu, peak used: %lu (%lu%%)\n", xMonitorTaskStatusArr[i].pcTaskName, stack_size, xMonitorTaskStatusArr[i].usStackHighWaterMark, peak_used, percentage);
+                }
+            }
+        }
+    }
+}
+
 void vApplicationStackOverflowHook(TaskHandle_t xTask,
                                    char *pcTaskName)
 {
@@ -1098,6 +1146,9 @@ int main(void)
 
     xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
     configASSERT(xCommandHandle);
+
+    xMonitorHandle = xTaskCreateStatic(vMonitorTask, "MONITOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_MONITOR_TASK, xMonitorStack, &xMonitorTaskBuffer);
+    configASSERT(xMonitorHandle);
 
     xHeartbeatTimerHandle = xTimerCreateStatic("HEARTBEAT_TIMER", xHeartbeatTimerPeriod, pdTRUE, (void *)0, vHeartbeatTimerCallback, &xHeartbeatBuffer);
     configASSERT(xHeartbeatTimerHandle);

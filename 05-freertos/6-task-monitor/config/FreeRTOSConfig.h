@@ -116,7 +116,7 @@
 /* configMAX_PRIORITIES Sets the number of available task priorities.  Tasks can
  * be assigned priorities of 0 to (configMAX_PRIORITIES - 1).  Zero is the
  * lowest priority. */
-#define configMAX_PRIORITIES 6
+#define configMAX_PRIORITIES 7
 
 /* configMINIMAL_STACK_SIZE defines the size of the stack used by the Idle task
  * (in words, not in bytes!).  The kernel does not use this constant for any
@@ -234,7 +234,7 @@
  * task, so its priority is set like any other task.  See
  * https://www.freertos.org/RTOS-software-timer-service-daemon-task.html  Only
  * used if configUSE_TIMERS is set to 1. */
-#define configTIMER_TASK_PRIORITY 1U // sits under the CAN TX, sensor and fast tasks
+#define configTIMER_TASK_PRIORITY 2U // sits under the CAN TX, sensor and fast tasks
 
 /* configTIMER_TASK_STACK_DEPTH sets the size of the stack allocated to the
  * timer task (in words, not in bytes!).  The timer task is a standard FreeRTOS
@@ -386,7 +386,7 @@
  * are used by trace and visualisation functions and tools.  Set to 0 to exclude
  * the additional information from the structures. Defaults to 0 if left
  * undefined. */
-#define configUSE_TRACE_FACILITY 0
+#define configUSE_TRACE_FACILITY 1
 
 /* Set to 1 to include the vTaskList() and vTaskGetRunTimeStats() functions in
  * the build.  Set to 0 to exclude these functions from the build.  These two
@@ -575,6 +575,8 @@
  * mask of (1 << N).  Set to 0 to allow the scheduler to run Idle tasks on any
  * available core.  Defaults to 0 if left undefined. */
 #define configIDLE_AFFINITY 0
+
+#define configRECORD_STACK_HIGH_ADDRESS 1
 
 /******************************************************************************/
 /* ARMv8-M secure side port related definitions. ******************************/

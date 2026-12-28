@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-28
+
+**Morning:**
+- Almost finished the Part A: set updated priorities, implemented the monitor task, wrote a UART report.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-27
 
 **Morning:**
