@@ -35,6 +35,7 @@
 - Almost finished the Part A: set updated priorities, implemented the monitor task, wrote a UART report.
 
 **Evening:**
+- Finished the Part A: WARN path test, measurement of the scan with DWT, changing from -O0 to -O2.
 
 **Problems encountered:**
 - (None today) etc

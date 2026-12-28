@@ -863,8 +863,6 @@ void vFastTask(void *pvParameters)
 
     bool is_first_sample = true;
 
-    uint8_t cycle_counter = 0;
-
     xLastWakeTime = xTaskGetTickCount();
     for (;;)
     {
@@ -974,14 +972,21 @@ void vMonitorTask(void *pvParameters)
     const TickType_t xDelay = pdMS_TO_TICKS(MONITOR_DELAY_MS); // 5 s
     static volatile UBaseType_t uxReturnSize = 0;
 
+    volatile uint32_t systemState_start = 0;
+    volatile uint32_t systemState_end = 0;
+    volatile uint32_t systemState_dif = 0;
+
     xLastWakeTime = xTaskGetTickCount();
 
     for (;;)
     {
         xTaskDelayUntil(&xLastWakeTime, xDelay);
 
+        systemState_start = DWT->CYCCNT;
         uxReturnSize = uxTaskGetSystemState(xMonitorTaskStatusArr, MONITOR_MAX_TASKS, NULL);
+        systemState_end = DWT->CYCCNT;
 
+        systemState_dif = systemState_end - systemState_start;
         if (uxReturnSize == 0)
         {
             // error, uxReturnSize equals to 0 if the value passed in the uxArraySize parameter was too small
