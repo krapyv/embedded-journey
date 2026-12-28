@@ -36,6 +36,7 @@
 
 **Evening:**
 - Finished the Part A: WARN path test, measurement of the scan with DWT, changing from -O0 to -O2.
+- Explained to myself the CAN arbitration and dominant/recessive bits.
 
 **Problems encountered:**
 - (None today) etc
