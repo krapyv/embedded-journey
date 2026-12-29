@@ -33,6 +33,7 @@
 
 **Morning:**
 - Finished Part B: an overflow hook.
+- Implemented the Test 1: overflows with a fully written array. Tested it.
 
 **Evening:**
 

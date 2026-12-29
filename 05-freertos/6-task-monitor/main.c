@@ -76,6 +76,14 @@ static StaticTask_t xMonitorTaskBuffer;
 static StackType_t xMonitorStack[STACK_TASK_DEPTH];
 static TaskStatus_t xMonitorTaskStatusArr[MONITOR_MAX_TASKS];
 
+#if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
+static StaticTask_t xTestFaultTaskBuffer;
+static StackType_t xTestFaultStack[STACK_TASK_DEPTH];
+static TaskHandle_t xTestFaultHandle;
+
+static FAULT_INJECTION_Struct_t fault_injection_struct;
+#endif
+
 // SPI mutex
 static SemaphoreHandle_t xSPISemaphoreHandle;
 static StaticSemaphore_t xSPISemaphoreBuffer;
@@ -1016,6 +1024,36 @@ void vMonitorTask(void *pvParameters)
     }
 }
 
+#if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
+
+void test_fault_func(void)
+{
+    volatile uint8_t buf[FAULT_TASK_BUF_DEPTH];
+
+    for (uint32_t i = 0; i < FAULT_TASK_BUF_DEPTH; i++)
+    {
+        buf[i] = FAULT_TASK_BUF_ELEMENT_FILL;
+    }
+}
+
+void vTestFaultTask(void *pvParameters)
+{
+    (void)pvParameters;
+
+    TickType_t xLastWakeTime;
+    const TickType_t xDelay = pdMS_TO_TICKS(FAULT_TASK_DELAY_MS); // 10 s
+
+    xLastWakeTime = xTaskGetTickCount();
+
+    for (;;)
+    {
+        xTaskDelayUntil(&xLastWakeTime, xDelay);
+
+        test_fault_func();
+    }
+}
+#endif
+
 void vApplicationStackOverflowHook(TaskHandle_t xTask,
                                    char *pcTaskName)
 {
@@ -1037,7 +1075,7 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask,
         }
     }
     // if the break executed - the task_loop_i element is null terminator
-    // if the loop fully executed - there was no null terminator in the pcTaskName
+    // if the loop fully executed - there was no null terminator in the pcTaskName or the healthy name has a length of configMAX_TASK_NAME_LEN
     // in either way, task_loop_i element of the array should be a null terminator
     vAppSOH_TaskName[task_loop_i] = '\0';
 
@@ -1172,6 +1210,17 @@ int main(void)
 
     xMonitorHandle = xTaskCreateStatic(vMonitorTask, "MONITOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_MONITOR_TASK, xMonitorStack, &xMonitorTaskBuffer);
     configASSERT(xMonitorHandle);
+
+#if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
+    // fill the guard with 0x5A
+    for (uint32_t i = 0; i < FAULT_TASK_GUARD_DEPTH; i++)
+    {
+        fault_injection_struct.guard[i] = FAULT_TASK_GUARD_ELEMENT_FILL;
+    }
+
+    xTestFaultHandle = xTaskCreateStatic(vTestFaultTask, "FAULT_TASK", STACK_FAULT_TASK_DEPTH, NULL, PRIORITY_FAULT_TASK, fault_injection_struct.victimStack, &xTestFaultTaskBuffer);
+    configASSERT(xTestFaultHandle);
+#endif
 
     xHeartbeatTimerHandle = xTimerCreateStatic("HEARTBEAT_TIMER", xHeartbeatTimerPeriod, pdTRUE, (void *)0, vHeartbeatTimerCallback, &xHeartbeatBuffer);
     configASSERT(xHeartbeatTimerHandle);

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <FreeRTOS.h>
 #include "sensor_reading.h"
 /* UART2 CONFIGURATION */
 
@@ -11,6 +12,35 @@
 
 // ring buffer size
 #define UART_RX_RING_BUFFER_SIZE 1024U
+
+#define PROJECT_EXECUTION_NORMAL 0U
+#define PROJECT_EXECUTION_FAULT 1U
+
+#define PROJECT_EXECUTION_MODE PROJECT_EXECUTION_FAULT
+
+#ifndef PROJECT_EXECUTION_MODE
+#define PROJECT_EXECUTION_MODE PROJECT_EXECUTION_NORMAL
+#endif
+
+// fault-injection, Stack Management
+#if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
+#define PRIORITY_FAULT_TASK 6U
+
+#define STACK_FAULT_TASK_DEPTH 128U
+#define FAULT_TASK_GUARD_DEPTH 400U
+#define FAULT_TASK_BUF_DEPTH 600U
+
+#define FAULT_TASK_BUF_ELEMENT_FILL (uint8_t)0x11U
+#define FAULT_TASK_GUARD_ELEMENT_FILL (uint8_t)0x5AU
+
+#define FAULT_TASK_DELAY_MS 10000U
+
+typedef struct
+{
+    volatile uint8_t guard[FAULT_TASK_GUARD_DEPTH];
+    StackType_t victimStack[STACK_FAULT_TASK_DEPTH];
+} FAULT_INJECTION_Struct_t;
+#endif
 
 // sensor queue
 #define SENSOR_QUEUE_LENGTH 1U
@@ -44,7 +74,11 @@
 
 #define STACK_TASK_DEPTH 256U
 
+#if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_NORMAL
 #define MONITOR_MAX_TASKS 8U
+#elif PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
+#define MONITOR_MAX_TASKS 9U
+#endif
 
 // notify indices
 #define CMD_NOTIFY_INDEX 1U
@@ -156,7 +190,5 @@ typedef enum
     FAULT_CALL_DISABLE_INTERRUPTS,
     FAULT_NOTIFY_FAST_PROLONG_10TH_BODY
 } FAULT_Commands_t;
-
-//
 
 #endif // APP_CONFIG_H
