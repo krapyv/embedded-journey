@@ -37,6 +37,7 @@
 
 **Evening:**
 - Implemented the Test 2: writes only 10 bytes abd then return. Tested it. The Part C: two fault injections is done.
+- Finished the CAN arbitration and dominant/recessive bits reminder.
 
 **Problems encountered:**
 - (None today) etc
