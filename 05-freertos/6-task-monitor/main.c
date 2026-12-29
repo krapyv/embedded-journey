@@ -78,7 +78,6 @@ static TaskStatus_t xMonitorTaskStatusArr[MONITOR_MAX_TASKS];
 
 #if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
 static StaticTask_t xTestFaultTaskBuffer;
-static StackType_t xTestFaultStack[STACK_TASK_DEPTH];
 static TaskHandle_t xTestFaultHandle;
 
 static FAULT_INJECTION_Struct_t fault_injection_struct;
@@ -1026,14 +1025,21 @@ void vMonitorTask(void *pvParameters)
 
 #if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
 
-void test_fault_func(void)
+__attribute__((noinline)) void test_fault_func(void)
 {
     volatile uint8_t buf[FAULT_TASK_BUF_DEPTH];
 
+#if PROJECT_EXECUTION_FAULT_MODE == PROJECT_EXECUTION_FAULT_1
     for (uint32_t i = 0; i < FAULT_TASK_BUF_DEPTH; i++)
     {
         buf[i] = FAULT_TASK_BUF_ELEMENT_FILL;
     }
+#elif PROJECT_EXECUTION_FAULT_MODE == PROJECT_EXECUTION_FAULT_2
+    for (uint32_t i = 0; i < FAULT_TASK_BUF_FILL_TEST_2; i++)
+    {
+        buf[i] = FAULT_TASK_BUF_ELEMENT_FILL;
+    }
+#endif
 }
 
 void vTestFaultTask(void *pvParameters)

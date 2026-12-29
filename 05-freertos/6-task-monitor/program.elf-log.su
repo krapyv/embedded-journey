@@ -1,0 +1,6 @@
+../../my_reusable_drivers/rtos/log/log.c:41:6:log_init	8	static
+../../my_reusable_drivers/rtos/log/log.c:47:6:log_printf	20	static
+../../my_reusable_drivers/rtos/log/log.c:80:10:log_drop_getter	0	static
+../../my_reusable_drivers/rtos/log/log.c:86:12:log_lock	16	static
+../../my_reusable_drivers/rtos/log/log.c:102:6:log_unlock	8	static
+../../my_reusable_drivers/rtos/log/log.c:110:6:log_printf_locked	28	static

@@ -1,0 +1,2 @@
+../../my_reusable_drivers/osal/time_freertos.c:6:10:osal_get_ms	0	static
+../../my_reusable_drivers/osal/time_freertos.c:14:6:osal_delay_ms	8	static

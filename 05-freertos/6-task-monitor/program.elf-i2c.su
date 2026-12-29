@@ -1,0 +1,11 @@
+../../my_reusable_drivers/periph/i2c/i2c.c:24:6:I2C_Reinit	0	static
+../../my_reusable_drivers/periph/i2c/i2c.c:83:6:I2C_Cleanup	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:115:6:I2C1_EV_IRQHandler	4	static
+../../my_reusable_drivers/periph/i2c/i2c.c:481:6:I2C1_ER_IRQHandler	4	static
+../../my_reusable_drivers/periph/i2c/i2c.c:614:6:I2C_Init	24	static
+../../my_reusable_drivers/periph/i2c/i2c.c:828:9:I2C_PollHardwareBusy	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:870:14:I2C_Master_Transmit	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:901:14:I2C_Master_Receive	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:931:14:I2C_Master_Transmit_Receive	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:962:6:I2C_PollStopConfirmation	16	static
+../../my_reusable_drivers/periph/i2c/i2c.c:996:6:I2C_Process	88	static

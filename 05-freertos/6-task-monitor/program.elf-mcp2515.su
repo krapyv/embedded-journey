@@ -1,0 +1,15 @@
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:13:6:MCP2515_Register_Callback	0	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:19:6:EXTI15_10_IRQHandler	0	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:48:6:mcp2515_canintf_handler	56	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:137:6:mcp2515_init	0	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:182:6:mcp2515_poll_bit_timeout	56	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:201:6:mcp2515_reset	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:215:6:mcp2515_read	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:230:6:mcp2515_read_rx_buffer	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:244:6:mcp2515_write	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:256:6:mcp2515_load_tx_buffer	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:268:6:mcp2515_rts	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:291:6:mcp2515_read_status	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:308:6:mcp2515_rx_status	24	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:322:6:mcp2515_bit_modify	32	static
+../../my_reusable_drivers/devices/mcp2515/mcp2515.c:342:17:mcp2515_configure	48	static

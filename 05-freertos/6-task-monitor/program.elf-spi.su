@@ -1,0 +1,2 @@
+../../my_reusable_drivers/periph/spi/spi.c:6:6:spi_init	4	static
+../../my_reusable_drivers/periph/spi/spi.c:116:6:spi_transfer	32	static

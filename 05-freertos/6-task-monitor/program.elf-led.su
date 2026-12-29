@@ -1,0 +1,6 @@
+../../my_reusable_drivers/devices/led/led.c:4:6:led_init	4	static
+../../my_reusable_drivers/devices/led/led.c:23:6:led_on	4	static
+../../my_reusable_drivers/devices/led/led.c:41:6:led_off	4	static
+../../my_reusable_drivers/devices/led/led.c:55:6:led_on_bsrr	0	static
+../../my_reusable_drivers/devices/led/led.c:74:6:led_off_bsrr	0	static
+../../my_reusable_drivers/devices/led/led.c:93:6:led_toggle_bsrr	4	static

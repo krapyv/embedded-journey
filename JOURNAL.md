@@ -36,6 +36,7 @@
 - Implemented the Test 1: overflows with a fully written array. Tested it.
 
 **Evening:**
+- Implemented the Test 2: writes only 10 bytes abd then return. Tested it. The Part C: two fault injections is done.
 
 **Problems encountered:**
 - (None today) etc

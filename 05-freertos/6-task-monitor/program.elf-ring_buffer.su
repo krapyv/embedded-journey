@@ -1,0 +1,7 @@
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:5:10:ring_buffer_free_space	0	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:12:10:ring_buffer_used_space	0	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:18:6:ring_buffer_init	0	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:38:6:ring_buffer_push	4	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:60:6:ring_buffer_pop	0	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:79:6:ring_buffer_is_empty	0	static
+../../my_reusable_drivers/periph/uart/ring_buffer/ring_buffer.c:85:6:ring_buffer_is_full	0	static

@@ -1,0 +1,13 @@
+../../my_reusable_drivers/periph/uart/uart.c:14:6:USART2_Register_Callback	0	static
+../../my_reusable_drivers/periph/uart/uart.c:21:6:DMA1_Stream6_IRQHandler	0	static
+../../my_reusable_drivers/periph/uart/uart.c:49:6:USART2_IRQHandler	32	static
+../../my_reusable_drivers/periph/uart/uart.c:128:10:usart2_rx_used_space	0	static
+../../my_reusable_drivers/periph/uart/uart.c:133:6:usart2_rx_pop	0	static
+../../my_reusable_drivers/periph/uart/uart.c:138:10:usart2_get_ore_count	0	static
+../../my_reusable_drivers/periph/uart/uart.c:143:10:usart2_get_fe_count	0	static
+../../my_reusable_drivers/periph/uart/uart.c:170:6:usart2_dma_tx_init	4	static
+../../my_reusable_drivers/periph/uart/uart.c:239:6:usart2_init	8	static
+../../my_reusable_drivers/periph/uart/uart.c:287:6:usart2_write_char	0	static
+../../my_reusable_drivers/periph/uart/uart.c:296:6:usart2_write_string	8	static
+../../my_reusable_drivers/periph/uart/uart.c:313:6:usart2_wait_tx_complete	0	static
+../../my_reusable_drivers/periph/uart/uart.c:319:5:_write	8	static

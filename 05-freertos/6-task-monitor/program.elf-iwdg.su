@@ -1,0 +1,3 @@
+../../my_reusable_drivers/periph/iwdg/iwdg.c:4:6:IWDG_kick	0	static
+../../my_reusable_drivers/periph/iwdg/iwdg.c:10:15:IWDG_init	16	static
+../../my_reusable_drivers/periph/iwdg/iwdg.c:60:10:IWDG_reset_cause	0	static
