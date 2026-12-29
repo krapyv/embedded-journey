@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-29
+
+**Morning:**
+- Finished Part B: an overflow hook.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-28
 
 **Morning:**

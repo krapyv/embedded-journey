@@ -35,7 +35,9 @@ volatile uint8_t can_intf_stuck = 0;
 
 static QueueHandle_t sensorQueue;
 
-char *volatile vAppSOH_TaskName;
+// overflow hook
+volatile TaskHandle_t vAppSOH_TaskHandle;
+volatile char vAppSOH_TaskName[configMAX_TASK_NAME_LEN];
 
 /* static sensor queue */
 static StaticQueue_t xSensorStaticQueue;
@@ -1017,11 +1019,27 @@ void vMonitorTask(void *pvParameters)
 void vApplicationStackOverflowHook(TaskHandle_t xTask,
                                    char *pcTaskName)
 {
-    (void)xTask;
 
     taskDISABLE_INTERRUPTS();
 
-    vAppSOH_TaskName = pcTaskName;
+    vAppSOH_TaskHandle = xTask;
+
+    uint8_t task_loop_i = 0;
+    for (; task_loop_i < (configMAX_TASK_NAME_LEN - 1); task_loop_i++)
+    {
+        if (pcTaskName[task_loop_i] != '\0')
+        {
+            vAppSOH_TaskName[task_loop_i] = pcTaskName[task_loop_i];
+        }
+        else
+        {
+            break;
+        }
+    }
+    // if the break executed - the task_loop_i element is null terminator
+    // if the loop fully executed - there was no null terminator in the pcTaskName
+    // in either way, task_loop_i element of the array should be a null terminator
+    vAppSOH_TaskName[task_loop_i] = '\0';
 
     for (;;)
     {

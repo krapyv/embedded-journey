@@ -157,4 +157,6 @@ typedef enum
     FAULT_NOTIFY_FAST_PROLONG_10TH_BODY
 } FAULT_Commands_t;
 
+//
+
 #endif // APP_CONFIG_H
