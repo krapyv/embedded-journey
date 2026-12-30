@@ -50,30 +50,30 @@ static uint8_t ucSensorQueueStorageArea[SENSOR_QUEUE_LENGTH * SENSOR_QUEUE_ITEM_
 static StaticTask_t xCommandTaskBuffer;
 
 // buffer that the task will use as its stack
-static StackType_t xCommandStack[STACK_TASK_DEPTH];
+static StackType_t xCommandStack[COMMAND_TASK_STACK_DEPTH];
 
 /* sensor task */
 // structure that will hold the TCB of the task
 static StaticTask_t xSensorTaskBuffer;
 
 // buffer that the task will use as its stack
-static StackType_t xSensorStack[STACK_TASK_DEPTH];
+static StackType_t xSensorStack[SENSOR_TASK_STACK_DEPTH];
 
 /* can tx task */
 static StaticTask_t xCanTxTaskBuffer;
-static StackType_t xCanTxStack[STACK_TASK_DEPTH];
+static StackType_t xCanTxStack[CAN_TX_TASK_STACK_DEPTH];
 
 /* fast task */
 static StaticTask_t xFastTaskBuffer;
-static StackType_t xFastStack[STACK_TASK_DEPTH];
+static StackType_t xFastStack[FAST_TASK_STACK_DEPTH];
 
 /* supervisor task */
 static StaticTask_t xSupervisorTaskBuffer;
-static StackType_t xSupervisorStack[STACK_TASK_DEPTH];
+static StackType_t xSupervisorStack[SUPERVISOR_TASK_STACK_DEPTH];
 
 /* monitor task */
 static StaticTask_t xMonitorTaskBuffer;
-static StackType_t xMonitorStack[STACK_TASK_DEPTH];
+static StackType_t xMonitorStack[MONITOR_TASK_STACK_DEPTH];
 static TaskStatus_t xMonitorTaskStatusArr[MONITOR_MAX_TASKS];
 
 #if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
@@ -1199,22 +1199,22 @@ int main(void)
     configASSERT(xCheckInEventGroupHandle);
 
     // tasks creation
-    xSupervisorHandle = xTaskCreateStatic(vSupervisorTask, "SUPERVISOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SUPERVISOR_TASK, xSupervisorStack, &xSupervisorTaskBuffer);
+    xSupervisorHandle = xTaskCreateStatic(vSupervisorTask, "SUPERVISOR_TASK", SUPERVISOR_TASK_STACK_DEPTH, NULL, PRIORITY_SUPERVISOR_TASK, xSupervisorStack, &xSupervisorTaskBuffer);
     configASSERT(xSupervisorHandle);
 
-    xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
+    xSensorHandle = xTaskCreateStatic(vSensorTask, "SENSOR_TASK", SENSOR_TASK_STACK_DEPTH, NULL, PRIORITY_SENSOR_TASK, xSensorStack, &xSensorTaskBuffer);
     configASSERT(xSensorHandle);
 
-    xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
+    xCanTxHandle = xTaskCreateStatic(vCanTxTask, "CAN_TX_TASK", CAN_TX_TASK_STACK_DEPTH, NULL, PRIORITY_CAN_TX_TASK, xCanTxStack, &xCanTxTaskBuffer);
     configASSERT(xCanTxHandle);
 
-    xFastHandle = xTaskCreateStatic(vFastTask, "FAST_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_FAST_TASK, xFastStack, &xFastTaskBuffer);
+    xFastHandle = xTaskCreateStatic(vFastTask, "FAST_TASK", FAST_TASK_STACK_DEPTH, NULL, PRIORITY_FAST_TASK, xFastStack, &xFastTaskBuffer);
     configASSERT(xFastHandle);
 
-    xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
+    xCommandHandle = xTaskCreateStatic(vCommandTask, "COMMAND_TASK", COMMAND_TASK_STACK_DEPTH, NULL, PRIORITY_COMMAND_TASK, xCommandStack, &xCommandTaskBuffer);
     configASSERT(xCommandHandle);
 
-    xMonitorHandle = xTaskCreateStatic(vMonitorTask, "MONITOR_TASK", STACK_TASK_DEPTH, NULL, PRIORITY_MONITOR_TASK, xMonitorStack, &xMonitorTaskBuffer);
+    xMonitorHandle = xTaskCreateStatic(vMonitorTask, "MONITOR_TASK", MONITOR_TASK_STACK_DEPTH, NULL, PRIORITY_MONITOR_TASK, xMonitorStack, &xMonitorTaskBuffer);
     configASSERT(xMonitorHandle);
 
 #if PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT
