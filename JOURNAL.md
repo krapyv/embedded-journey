@@ -36,6 +36,7 @@
 - Reminded myself the CAN frame layout and bit stuffing.
 
 **Evening:**
+- Started compliting the JOURNAL logs for 27.12 and 28.12.
 
 **Problems encountered:**
 - (None today) etc
@@ -68,11 +69,47 @@
 - Finished the Part A: WARN path test, measurement of the scan with DWT, changing from -O0 to -O2.
 - Explained to myself the CAN arbitration and dominant/recessive bits.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Task Monitor - Paper design Q2: the snapshot array:**
+*Calculations:* `TaskStatus_t` = 36 bytes + 2 extra pointers from `configRECORD_STACK_HIGH_ADDRESS` = 44 bytes. I first counted only my 5 tasks (220 bytes). The kernel reports all of them: 5 + monitor + Idle + `Tmr Svc` = 8 -> 352 bytes = 88 words.
 
-**Root cause at the register level:**
--
+*Design decision:* The array goes in static memory. With a 256-word monitor stack:
+
+| Name | Array on the stack | Array static |
+| ---- | ------------------ | ------------ |
+| Array | 88 words | 0 |
+| Saved context (worst case, FPU) | 51 words | 51 words |
+| Left for formatting, UART and margin | 117 words | 205 words |
+
+* A big local is the classic overflow cause, and here it would sit in the task that hunts overflows.
+* A local saves no RAM: a task's stack is reserved all the time anyway.
+* A static array shows up in `.bss`, so the linker reports when RAM is full. A stack that is too small only fails at runtime.
+* Only the monitor uses it, so the single shared copy is no race.
+
+**FreeRTOS Task Monitor - Paper design Q3: monitor priority (and mixing up the two priority systems):**
+*Problems encountered:* To make room for the monitor at priority 1, I raised `configMAX_PRIORITIES` 6 -> 7 and also changed `configMAX_SYSCALL_INTERRUPT_PRIORITY` from `(6 << (8 - configPRIO_BITS))` to `(7 << ...)`. I thought a new task priority needed a matching interrupt priority.
+
+*Root cause:* These are two different systems:
+
+| Macro | Controls | More urgent |
+| ----- | -------- | ----------- |
+| `configMAX_PRIORITIES` | task priorities (scheduler, software) | higher number |
+| `configMAX_SYSCALL_INTERRUPT_PRIORITY` | NVIC/BASEPRI (hardware) | lower number |
+
+In a critical section the kernel writes that value to BASEPRI. 6 -> BASEPRI 0x60 blocks priorities 6 - 15. 7 -> 0x70 no longer blocks 6. My `USART_IRQ_PRIORITY 6` calls `...FromISR()`, so it must be >= the limit: 6 >= 6 is OK, 6 >= 7 breaks the rule. The USART ISR could then interrupt the kernel halfway through a list change and corrupt the list.
+
+*Fix:* The interrupt limit stays at 6. Only the task side changed:
+
+| Prio | Task |
+| ---- | ---- |
+| 6 | Supervisor |
+| 5 | Fast |
+| 4 | Sensor |
+| 3 | CAN TX |
+| 2 | Command, timer daemon (`configTIMER_TASK_PRIORITY 2U` |
+| 1 | Monitor |
+| 0 | Idle |
+
+**FreeRTOS Task Monitor - Paper design Q4: putting a guard I own below the victim stack:**
 
 # 2026-12-27
 
@@ -89,11 +126,25 @@
 - Starting implementing the Part A: copied the project, removed the fault IWDG and hog.
 - Remind myself the CAN arbitration and dominant/recessive.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Task Monitor - Scope:**
+*Design decision:* The project builds on the Week 33 watchdog project, so the monitor watches real tasks.
+- Part A: a low-priority monitor that reports every task's stack use over UART every 5 s and mark WARM at 80 % peak use (the 25 % margin rule, 1 / 1.25).
+- Part B: a `configCHECK_FOR_STACK_OVERFLOW = 2` hook.
+- Part C: two overflow injections behind a compile-time switch.
+- Part D: every stack resized from measured worst cases.
+- Out of scope: MPU guard regions, MSP monitoring and automatic recovery. Runtime stats were optional and skipped.
 
-**Root cause at the register level:**
--
+**FreeRTOS Task Monitor - Paper design Q1: where the monitor gets each task's stack size:**
+*Problems encountered:* `TaskStatus_t` has the minimum free stack (`usStackHighWaterMark`)but no allocated size. My first idea was the `#define` I pass to `xTaskCreateStatic()` (`STACK_TASK_DEPTH 256`).
+
+*Root cause:* A hand-kept task -> size table goes wrong as soon as someone changes a depth. It also doesn't cover Idle and the timer task, which the kernel creates.
+
+*Design decision:* `configRECORD_STACK_HIGH_ADDRESS = 1` adds `pxEndOfStack` to the TCB and to `TaskStatus_t`. Size = `pxEndOfStack - pxStackBase + 1`.
+
+* `pxStackBase` is the lowest address of the buffer.
+* `pxEndOfStack` is the last valid element, so the `+1` is needed.
+* `uxTaskGetSystemState()` already fills both fields, so no `vTaskGetInfo()` call per task is needed.
+
 
 # 2026-12-26
 
