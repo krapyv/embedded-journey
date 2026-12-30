@@ -33,6 +33,7 @@
 
 **Morning:**
 - Implemented the Part D: right-size the stacks and measured it. The Week 34 project is done.
+- Reminded myself the CAN frame layout and bit stuffing.
 
 **Evening:**
 
