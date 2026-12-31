@@ -35,6 +35,7 @@
 - Completed the JOURNAL logs for 28.12, 29.12 and 30.12.
 
 **Evening:**
+- Wrote the Task Monitor's README.md. The proofread and fixing is next.
 
 **Problems encountered:**
 - (None today) etc
