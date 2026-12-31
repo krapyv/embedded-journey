@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2026-12-31
+
+**Morning:**
+- Completed the JOURNAL logs for 28.12, 29.12 and 30.12.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2026-12-30
 
 **Morning:**
@@ -38,11 +51,73 @@
 **Evening:**
 - Started compliting the JOURNAL logs for 27.12 and 28.12.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Task Monitor - Part D: triggering the worst cases:**
+*Problems encountered:* Sized from the normal -O2 report, Sensor (45 words) and Supervisor (32) looked tiny.
 
-**Root cause at the register level:**
--
+*Root cause:* Sensor, Command and Supervisor call `log_printf` mostly when something goes wrong, and those paths hadn't run. Sized from today's report, a task would overflow exactly when it tries to report a problem. For the Supervisor that means losing the very message you need. Command also prints in normal use (`help`, `stats`).
+
+*Design decision:* One run with two temporary changes:
+- no `IWDG_init()`, with a power cycle, so the IWDG never starts. Otherwise the board restards ~1 s after a missed check-in, before the 5 s report can show the new peak.
+- CAN TX's check-in commented out, so the Supervisor's error path runs. CAN TX was chosen because its own peak comes from `log_printf`, not from the check-in.
+
+| Task | Trigger |
+| ---- | ------- |
+| Supervisor | by itself at the first check (570 ms) |
+| Command | `help`, `stats`, `rate 200`, `rate abc`, unknown command, 5+ words, a line over 64 characters |
+| Sensor | pull SDA or SCL while running (not the power wire) |
+| CAN TX | disconnect the bus, so the abort path runs |
+| Fast, Timer, Idle | normal running |
+
+After that it ran a few more minutes, because a peak can still grow when an interrupt lands at the deepest point.
+
+*Prediction vs result:* Predicted ~110-140 words for the error-path tasks.
+
+| Task | Normal peak | Worst case |
+| ---- | ----------- | ---------- |
+| Sensor | 45 | 127 |
+| Supervisor | 32 | 115 |
+| Command | 44 | 123 |
+| Monitor | 131 | 140 |
+| CAN TX | 139 | 139 |
+
+**FreeRTOS Task Monitor - Part D: new stack sizes:**
+*Calculations (my first pass, peak * 1.25, minimum 64):* Monitor 175, CAN TX 174, Sensor 159, Command 154, Supervisor 144, Fast / Timer / Idle 64.
+
+*Problems encountered:* Peak * 1.25 lands each task at exactly 80%, the WARN limit. The 8-byte rounding can take one more word: Supervisor at 144 may have only 143 usable, and 115/143 = 80.4% -> WARN.
+
+*Fix:* One step higher:
+
+| Task | Peak | Size | Peak % |
+| ---- | ---- | ---- | ------ |
+| Monitor | 140 | 192 | 73% |
+| CAN TX | 139 | 192 | 72% |
+| Sensor | 127 | 176 | 72% |
+| Command | 123 | 176 | 70% |
+| Supervisor | 115 | 160 | 72% |
+| Fast, Timer, Idle | <= 34 | 64 | ≈ 50% or less |
+
+
+* Each task has its own `..._TASK_STACK_DEPTH` constant, used both for its array and in `xTaskCreateStatic()`.
+* `configMINIMAL_STACK_SIZE 64U`, and `configTIMER_TASK_STACK_DEPTH` stays `configMINIMAL_STACK_SIZE`, so Idle and Timer share the same 64 words legth on purpose. Both measured peaks are <= 34 words. The heartbeat callback only toggles PC13 and sets an event bit; timer callbacks must never call `log_printf`, which needs over 100 owords.
+* This still leaves room for one more 8-word frame, like the monitor's.
+
+*Measurements:*
+
+| # | Before | After |
+| - | ------ | ----- |
+| Stacks in total | 2560 words | 1088 words |
+| `.bss` | 14 040 B | 8152 B |
+| Highest worst-case use | 69% | 72% |
+| `uxTaskGetSystemState()` | 10.7 ms | 0.6 ms (9734 cycles) |
+
+* `.bss` dropped by exactly the predicted 1472 words * 4 = 5888 bytes (14 040 - 5888 = 8152), 42% of `.bss`.
+* `text` and `data` didn't change.
+* The trigger run was repeated with the new sizes, and the hook was never called.
+
+**FreeRTOS Task Monitor - Part D: what the scan measurement really measured:**
+*Problems encountered:* 0.6 ms was about three times better than the ~2 ms predicted from the free bytes, and the -O2 figure of 10.7 ms had been read as "the scan is longer than Fast's 10 ms period".
+
+*Root cause:* The end timestamp is taken after `uxTaskGetSystemState()` resumes the scheduler. If a more urgent task became ready during the scan, it runs before CYCCNT is read. In old -O2 log, the CAN TX line always came just before the table; in the new log it comes after the first table line. That ~80-character line takes ~7 ms at 115 200 baud.
 
 # 2026-12-29
 
@@ -54,11 +129,111 @@
 - Implemented the Test 2: writes only 10 bytes abd then return. Tested it. The Part C: two fault injections is done.
 - Finished the CAN arbitration and dominant/recessive bits reminder.
 
-**Problems encountered:**
-- (None today) etc
+**FreeRTOS Task Monitor - Part B: overflow hook design:**
+*Design decision:* The hook may only write to my own globals.
+* It runs inside PendSV during a context switch.
+* `log_printf` takes a mutex. Waiting means "block me and switch to another task", and that switch is done by PendSV, which can't preempt itself.
+* Blocking calls are for task context only
 
-**Root cause at the register level:**
--
+*Problems encountered:*
+- I wrote that the scheduler is suspended in the hook. It isn't: PendSV is in the middle of a switch, with BASEPRI raised.
+- I said the `pcTaskName` pointer may point to unrelated memory.
+
+*Root cause:* The kernel computes the pointer from the TCB address, so it always points to the name field. It's the characters there that can be overwritten:
+
+```text
+[ TCB: ... | name | ~40 B other fields ][ stack ]
+                        <----- overflow
+```
+
+An overflow deeper than ~40 bytes reaches the name, and then a copy is garbage too. A copy only protects against damage that happens later.
+
+*Fix:* Also save `xTask`. In GDB, `info symbol <addr>` names the TCB buffer without needing the name.
+
+**FreeRTOS Task Monitor - Part B: overflow hook bugs:**
+*Problems encountered:*
+1. The first hook copied the name with `snprintf(vAppSOH_TaskName, sizeof(...), "%s", pcTaskName)`.
+2. The second version added a manual copy loop, but left the `snprintf` after it, and ended with `vAppSOH_TaskName[task_loop_i] = '\0'` with the loop running to `< configMAX_TASK_NAME_LEN`.
+
+*Root cause:*
+1. The size limits only writing. `%s` keeps reading until it finds a `'\0'`, which it exactly the byte an overflow may have destroyed. `snprintf` is also heavy, runs on the unchecked MSP, and padding a `volatile` array to a `char *` parameter drops the qualifier.
+2. The leftover `snprintf` overwrote the safe copy. A `for` loop that runs to the end leaves counter equal to the limit: with length 4, "ABCD" without `'\0'` ends with i = 4, one past the array. It only triggers when the name is damaged, which is exactly the case the hook exists for.
+
+*Fix:* The final hook:
+1. `taskDISABLE_INTERRUPTS()`.
+2. Save `xTask` into `volatile TaskHandle_t vAppSOH_TaskHandle`.
+3. Copy characters while `i < configMAX_TASK_NAME_LEN - 1` and stop at `'\0'`.
+4. Write `'\0'` at index 0.
+5. `for (;;)`.
+
+With length 4: "AB\0" ends at i = 2, "ABCD" at i = 3, both inside the array. The globals are `volatile`. The normal build never calls the hook.
+
+*Measurements:* In a long run the monitor's own peak went 131 -> 132 -> 140 with unchanged code. The last step of 8 words is one hardware exception frame without FPU: an interrupt hit at the deepest point for the first time. The high water mark can still grow after a long time, which is why a margin is needed.
+
+**FreeRTOS Task Monitor - Part C: fault build setup:**
+*Design decision:*
+- `PROJECT_EXECUTION_MODE == PROJECT_EXECUTION_FAULT`, with `PROJECT_EXECUTION_FAULT_1` or `_2`, selects the test. That build has 9 tasks, so `MONITOR_MAX_TASKS` grows by one.
+- Constants: `STACK_FAULT_TASK_DEPTH 128U` (its own constant; `STACK_TASK_DEPTH` stays as it is), `FAULT_TASK_GUARD_DEPTH 400U`, `FAULT_TASK_BUF_DEPTH 600U`, fills 0x11 (`buf`) and 0x5A (guard).
+- The struct: `volatile uint8_t guard[400]` folowed by `StackType_t victimStack[128]`. 400 is a multiple of 4, so there's no padding.
+- Its own `StaticTask_t`, kept outside the struct so nothign comes between the guard and the stack.
+- The test task runs at priority 6, like the Supervisor, so nothing can preempt it mid-function. If it were switched out while SP was still below the limit, check 1 would catch test 2 and spoil the "nothing detected" result. It sleeps almost all the time, so it costs nothing.
+- No `log_printf` in the test task: printing needs over 100 words, so it could overflow 128 words by itself and trigger the wrong overflow.
+- Loop: `xTaskDelayUntil(10 s)`, then `test_fault_func()`. One delay is enough: on the next pass the task blocks, PendSV switches it out and the kernel checks, right after the overflow. In test 2 the 10 bytes are simply rewritten every 10 ms.
+
+*Problems encountered:*
+1. I wanted `volatile` on both the guard and the victim stack.
+2. I first created the task with a separate `xTestFaultStack` and tried to assign it to `fault_injection_struct.victimStack`.
+
+*Root cause:*
+1. `volatile` helps only for memory my own C doe accesses. The guard it written in C and never read, so -O2 could drop the writes. The stack is used only through SP, and `xTaskCreateStatic()` takes a plain `StackType_t *`, so `volatile` there would only give a qualifier warning.
+2. An array member can't be assigned.
+
+*Fix:*
+1. `volatile` only on the guard member, and on `buf`.
+2. Pass `fault_injection_struct.victimStack` straight to `xTaskCreateStatic()`; the kernel fills it with 0xA5. The struct is `static` at file level: inside `main()` it would live on the MSP, which interrupt reuse after the scheduler starts. The guard is filled in `main()` before the scheduler, with `uint32_t` loop counters (a `uint8_t` would wrap at 255 and never reach 400).
+
+*Verification (before the 10 s ran out):* `print/x fault_injection_struct.guard = {0x5a <repeats 400 times>}`, and `&victimStack[0] - &guard[0]` = 400 bytes.
+
+**FreeRTOS Task Monitor - Part C test 1: fully written buf[600]:**
+*Prediction vs result:*
+- Predicted: the function has already returned at the switch, so the saved SP is back inside the stack. The first method-2 check (SP) sees nothing, and the 16-lowest-bytes check catches it.
+- Result: the hook breakpoint hit with `xTask=0x20003ad0 <xTestFaultTaskBuffer>` and `pcTaskName="FAULT_TASK"`.`info sysmbol xTask` gave `xTestFaultTaskBuffer in section .bss`.
+
+*Measurements:*
+- The guard had 0x5A at 0-287 and 0x11 at 288-399, 112 bytes.
+- `victimStack[0..100]` = 0x11111111, followed by the saved context:
+
+| Words | Content |
+| ----- | ------- |
+| 0x200005CC ... 0xA5A5A5A5 (8) | R4-R11, saved by PendSV |
+| 0xFFFFFFFD (1) | EXC_RETURN |
+| 0x0 ... 0x61000000 | R0-R3, R12, LR, PC, xPSR (hardware frame) |
+
+The context starts at `victimStack[101`, well above the limit, which confirms that only the 16-byte check fired. 0x4E20 = 20 000 is most likely `xLastWakeTime`: the check came when the task started its second 10 s delay.
+
+*Calculations:* 112 bytes outside the stack -> 600 - 112 = 488 inside -> 512 - 488 = 24 bytes already used before the call (a guess of 40 on paper). The stack shows only 101 words (404 B) of 0x11, because after the return `xTaskDelayUntil()` and the 17-word context reused the upper part: 404 + 21 * 4 = 488.
+
+*Problems encountered:*
+- I wrote that `buf` "grew over the top of the stack". It crossed the bottom, the lowest address.
+- I was confused about why the 24 used bytes sit at the high end.
+
+*Root cause:* Two directions. The stack places each new block high -> low: SP 512 -> 488 -> -112. Inside a block, array elements go low -> high: `buf[0]` at -112 (furthest past the limit), `buf[599]` at 487, just under the 24 used bytes. So `buf[590..599]` would never touch the guard (offsets 478-487), while `buf[0..9]` damages only the guard.
+
+*Fix:* Removed the leftover `xTestFaultStack`, and added `__attribute__((noinline))` to `test_fault_func`. If -O2 merged it into the task, `buf` would sit on the stack all the time,no only during the call.
+
+**FreeRTOS Task Monitor - Part C test 2: sparse buf[600], only buf[0..9] written:**
+*Prediction vs result:*
+
+| # | Predicted | Measured |
+| - | --------- | -------- |
+| Guard 0x11 | 288-297 | 288-297 (`guard[280]@26`) |
+| Lowest 16 stack bytes | 0xA5 (never written) | `{0xa5a5a5a5 x4}`|
+| Hook | not called | not called (run ~25 s, two reports after the overflow) |
+| Monitor | no WARN | `FAULT_TASK | allocated: 127, min free: 101, peak used: 26 (20%)`|
+
+Memory was corrupted, and nothing at runtime noticed.
+
+*Tooling:* `-fstack-usage` in CFLAGS. The `.su` lines: `test_fault_func 600 static`, `vTestFaultTask 16 static`. 16 + 600 = 616 > 512; it's the ony tool that shows the problem. The function reports exactly 600, not more, because it calls nothing and doesn't save a return address. It also explains the 24 bytes: 16 are the task's own frame, and 8 at the very top are never used because of the 8-byte rounding (127, not 128).
 
 # 2026-12-28
 
@@ -110,6 +285,126 @@ In a critical section the kernel writes that value to BASEPRI. 6 -> BASEPRI 0x60
 | 0 | Idle |
 
 **FreeRTOS Task Monitor - Paper design Q4: putting a guard I own below the victim stack:**
+*Design decision:* Two separate static arrays have no guaranteed order. A struct places its members in the order they are declared, the first at the lower address:
+
+```text
+low address                             high address
+[ guard 400 B, 0x5A ][ victim stack 128 words = 512 B ]
+            <----- overflow goes this way
+```
+- The guard is filled with 0x5A, not 0xA5, so it differs from the kernel's fill.
+- The victim is a separate test task, compiled only in the fault build. The 5 reak tasks stay unchanged.
+
+*Problems encountered:* I mixed up the guards and `buf` and thought they were the same 400-byte array.
+
+*Root cause:* They are different arrays:
+
+| # | Guard | `buf` |
+| - | ----- | ----- |
+| What | global array, a struct member | local array in the test function |
+| Lives | directly below the stack | on the victim stack |
+| Job | catches the damage | causes the overflow (it is the bug) |
+
+*Calculations (512-byte stack, 40 bytes assumed in use, offsets from the stack limit):*
+- `buf[400]` starts at 472 - 400 = 72: it still fits, so there's nothing to test.
+- `buf[600]` starts at 472 - 600 = -128. `buf[0..9]` land 128 bytes inside the guard, while the 16 checked bytes (0-15) stay 0xA5.
+- The smallest size that works is 482 (472 to reach the limit + 10). The test uses 600 because the 40 bytes are the guess.
+- Guard size: 128 bytes for `buf` + up to 208 bytes for an interrupt plus a task switch saving registers below it = 336, so 400 is enough.
+
+*Prediction vs result (paper check, empty stack, `buf` = 0x11):*
+- My first answer put the 0x11 bytes at guard indexes 328-338 (11 elements). Correct: `buf[0]` at -88 -> 400 - 88 = 312 to 321. With 40 bytes in use: 272 - 281.
+- I wrote that the lowest 16 stack bytes hold "the basic buf element, 0x5A or 0xA5". They hold 0xA5. Declaring a local only moves SP and writes nothing, so untouched elements keep whatever was there before, here the kernel's fill.
+
+**FreeRTOS Task Monitor - Part A: copying the project and moving the priorities:**
+*Validation:*
+- Copied the Week 33 project and deleted only the IWDG fault injection (the `fault` command and the hog task). The IWDG and the Supervisor stay, because the 10-minute soak must pass without a watchdog reset too.
+- After a power cycle the reset cause was Power-on, and the CAN log continued with no gaps.
+- After the priority shift, `seq` kept growing by 5 and the counter by 1 (25 -> 65 in the log), with no resets.
+
+*Tooling:* `configUSE_TRACE_FACILITY 1` (without it `uxTaskGetSystemState()` doesn't exist) and `configRECORD_STACK_HIGH_ADDRESS 1`, then `make clean`. Both change the TCB size, and stale `.o` files would use the old layout.
+
+**FreeRTOS Task Monitor - Part A: first snapshot in GDB:**
+*Design decision:* Pass the array size (`MONITOR_MAX_TASKS`) to `uxTaskGetSystemState()`, not a bare 8 and not `uxTaskGetNumberOfTasks()`. The parameter means "how many elements fit". With 9 tasks and an 8-element array:
+
+| You pass | Kernel check | Result |
+| -------- | ------------ | ------ |
+| array size, 8 | 8 >= 9? no | returns 0, memory safe |
+| `uxTaskGetNumberOfTasks()`, 9 | 9 >= 9? yes | writes 9 elements into 8, 44 bytes past the end |
+
+The manual's example uses `uxTaskGetNumberOfTasks()` only because it allocates the array with `pvPortMalloc()` of that same size. The return value is the limit of the print loop. `uxTaskGetNumberOfTasks()` is only for debugging a 0.
+
+*Problems encountered:*
+1. `static volatile uxReturnSize = 0;` had no type.
+2. `xWasDelayed` was set but never used.
+3. My size check in GDB, `0x20002760 - 0x20002368 + 1 = 1017 bytes`.
+
+*Root cause:*
+1. Implicit `int`, which modern C forbids.
+3. The raw address difference is in bytes, but the `+1` means one element (4 bytes). In C, pointer subtraction already divides by 4.
+
+*Fix:* `static volatile UBaseType_t uxReturnSize`; removed `xWasDelayed`. CAN TX: 1016 / 4 + 1 = 255 world. Idle: 2044 / 4 + 1 = 512 words.
+
+*Measurements (-O0, no commands sent):* It returned 8, `sizeof(TaskStatus_t)` = 44, and names, priorities and states were all right. The array order follows the kernel's lists, not the priorities.
+
+| Task | Size | Min free | Peak used |
+| ---- | ---- | -------- | --------- |
+| CAN TX | 255 | 78 | 177 (69%) |
+| Sensor | 256 | 117 | 139 (54%) |
+| Monitor | 256 | 189 | 67 (26%)|
+| Fast | 256 | 209 | 47 (18%) |
+| Command | 255 | 218 | 37 (15%) |
+| Supervisor | 255 | 220 | 35 (14%) |
+| Timer | 511 | 458 | 53 (10%) |
+| Idle | 512 | 489 | 23 (4%) |
+
+**FreeRTOS Task Monitor - Part A: UART report:**
+*Prediction vs result:* I predicted the monitor's peak would grow most, because it calls `log_printf` 8 times per report. It went 27% -> 55%. The first report still showed 27%, because the snapshot is taken before the report's prints.
+
+*Problems encountered:* The first report printed `WARN | IDLE: 33554150%`, `WARN | MONITOR_TASK: 67108773%`, and so on for every task.
+
+*Root cause:* `((pxEndOfStack - pxStackBase) / 4) + 1` divided by 4 a second time. Idle got 128 instead of 512: 128 - 489 = -361 wraps to 4 294 966 935 in `uint32_t`, x 100 wraps again, /128 gives exactly 33 554 150 %.
+
+*Fix:*
+- Removed the `/4`.
+- `uxReturnSize <= 0` became `== 0`, since an unsigned value is never negative.
+- Corrected the comment after `+1`.
+- `MONITOR_WARN_PERCENTAGE` and `MONITOR_DELAY_MS` are `#define`s now.
+- Integer math only: a float would add FPU registers to the saved context.
+- The mutex is taken per line, not for the whole table.
+- Each line now shows allocated, min free and peak used in words, because a percentage alone can't give a new size.
+
+*Verification:* For one run with the limit at 50, exactly Monitor (53%), CAN TX (69%) and Sensor (54%) printed WARN. Then back to 80. `Tmr svc` is the timer daemon.
+
+**FreeRTOS Task Monitor - Part A: cost of the scan, and -O0 vs -O2:**
+*Measurements:* I read CYCCNT just before and after `uxTaskGetSystemState()`:
+
+| Build | Cycles | Time at 16 MHz |
+| ----- | ------ | -------------- |
+| -O0 | 260 775 | 16.3 ms |
+| -O2 | 170 899 | 10.68 ms |
+
+*Problems encountered:* At -O2, GDB showed the timestamps as `<optimized out>`.
+
+*Root cause:* Nobody used the values, so the compiler didn't keep them in memory.
+
+*Fix:* `volatile uint32_t` start, end, and difference. The same will be needed for `buf` in the fault tests.
+
+*Design decision:* I compared the scan with limits. Fast's period is 10 ms (too short), the Supervisor's window is 570 ms and the IWDG timeout ~1.01 s (both fine). I left the fix to Part D: smaller stacks mean fewer free bytes to scan.
+
+*Measurements (-O2 report):*
+
+| Task | Peak -O0 | Peak -O2 |
+| ---- | -------- | -------- |
+| Sensor | 139 | 45 |
+| CAN TX | 177 | 139 |
+| Monitor | 137 | 131 |
+| Command | 37 | 44 |
+| Fast | 47 | 34 |
+| Timer | 53 | 33 |
+| Supervisor | 35 | 32 |
+| Idle | 23 | 20 |
+
+Command went up without any commands, probably because -O2 merges small functions into a bigger one that needs more stack at once.
 
 # 2026-12-27
 
