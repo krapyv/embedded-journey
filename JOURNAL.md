@@ -36,6 +36,9 @@
 - Revised out loud the CAN bit stuffing and CAN frame layout.
 - Learnt about high water mark functions, array and stacks alignments, the FromISR() rule with ISRs, `__attribute__((noinline))`, full descending stacks etc.
 
+**Afternoon:**
+- Wrote a Linkedin post about the Test 2 in the Monitor Task. The Week 34 is done.
+
 **Evening:**
 
 **Problems encountered:**
