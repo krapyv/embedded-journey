@@ -41,6 +41,7 @@
 - Started learning what it is LIN communication protocol.
 
 **Evening:**
+- Finished learning about the LIN bus: frame, break, sleep, schedule table, errors etc. The practical task is next.
 
 **Problems encountered:**
 - (None today) etc
