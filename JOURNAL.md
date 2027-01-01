@@ -33,6 +33,7 @@
 
 **Morning:**
 - Finished the Task Monitor README.md.
+- Revised out loud the CAN bit stuffing and CAN frame layout.
 
 **Evening:**
 
