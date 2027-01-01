@@ -34,6 +34,7 @@
 **Morning:**
 - Finished the Task Monitor README.md.
 - Revised out loud the CAN bit stuffing and CAN frame layout.
+- Learnt about high water mark functions, array and stacks alignments, the FromISR() rule with ISRs, `__attribute__((noinline))`, full descending stacks etc.
 
 **Evening:**
 
