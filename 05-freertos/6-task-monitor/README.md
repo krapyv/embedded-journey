@@ -1,18 +1,20 @@
 # FreeRTOS Task Monitor
 
-A low-priority task reports the stack usage of every task over UART, plus a hook that catches overflows. Received measurements used to give each task a justified stack size.
+A low-priority task reports the stack usage of every task over UART, plus a hook that catches overflows. The measurements were used to give each task a justified stack size.
 
 ## What changed
 
 - Base system (fast, sensor, CAN, supervisor and command tasks, print mutex, OSAL, command processor): see the FreeRTOS Watchdog Supervisor README.
-- New: monitor task (every 5 s takes a snapshot of all tasks, prints one line per task and mark WARN above 80% peak use).
+- New: monitor task (every 5 s takes a snapshot of all tasks, prints one line per task and marks WARN above 80% peak use).
 - `configMAX_PRIORITIES` was raised 6->7, all tasks moved by one priority up (Supervisor 5->6, Fast 4->5 etc) to make room for the Monitor task at priority 1.
 - Software timer priority 1->2.
-- Fault command and fault task from the base project is removed.
+- Fault command and fault task from the base project are removed.
 - Each task has its own fitted stack sizes.
 - Two fault injections behind a compile-time switch: 
 * Overflows with a fully written array.
 * Array with 400 elements: writes only 10 bytes, then returns.
+- `configCHECK_FOR_STACK_OVERFLOW 2U`.
+- With the fault build the `MONITOR_MAX_TASKS` sized for 9 tasks.
 
 ## Project Structure
 
@@ -26,12 +28,12 @@ third_party/FreeRTOS-Kernel/
 └── portable/GCC/ARM_CM4F/     # Hardware- and compiler-specific FreeRTOS port directory for ARM Cortex-M4F
     └── port.c      # Low-level hardware functions implementation: SysTick timer, PendSV and SVC interrupt handlers configuration, FPU register context saving management
 
-5-watchdog/
+6-task-monitor/
 ├── config/     # Project-specific kernel configuration
 │    └── FreeRTOSConfig.h      # Kernel customization, feature inclusion/exclusion, memory and hardware settings
 │
 ├── main.c      # Tasks (Supervisor, Fast, CanTx, Sensor, Command, Monitor, Test Fault), heartbeat timer, USART2 RX hook, command handlers and lookup table, initialization
-├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_POLL_RX_IRQ chosen, priorities, periods, buffer sizes, sensor mailbox length, rate limit, command task entry struct, check-in bits, compier-switch fault mode, individual task stack depths
+├── app_config.h    # The header file: for UART2 configuration selection option UART_MODE_TX_POLL_RX_IRQ chosen, priorities, periods, buffer sizes, sensor mailbox length, rate limit, command task entry struct, check-in bits, compile-time switch fault mode, individual task stack depths
 ├── sensor_reading.h    # SensorReading struct
 ├── startup_stm32f411ceux.s     # Vector table definition, stack allocation, and Reset_Handler assembly
 ├── stm32f411.ld                # Linker script mapping text, data, and bss sections to FLASH and SRAM
@@ -84,18 +86,18 @@ reusable_drivers/
 | ------- | -------- | -------- | ----------- |
 | help | 0 | 0 | Lists all available commands |
 | rate | 1 | 1 | `rate <period_ms>` - changes the sensor's period |
-| stats | 0 | 0 | Prints min/max CYCCNT, RX/line/error counters |
+| stats | 0 | 0 | Prints min/max task periods (CYCCNT), RX/line/error counters |
 
 ## Task table
 
 | Task | Trigger | Priority | Takes | Prints |
 | ---- | ------- | -------- | ---------- | --------- |
-| SupervisorTask | period (570 ms) | 6 | print mutex (if any check-in is missing | missing check-in(s) |
+| SupervisorTask | period (570 ms) | 6 | print mutex (if any check-in is missing) | missing check-in(s) |
 | FastTask | period (10 ms) | 5 | - | - |
-| SensorTask | period (set by rate) | 4 | print mutex (on failure), fault binary semaphore that no one is giving (on `fault <2>`) | on failure |
+| SensorTask | period (set by rate) | 4 | print mutex (on failure) | on failure |
 | CanTxTask | period (500 ms) | 3 | SPI mutex, print mutex | TX result |
 | CommandTask | ISR notification | 2 | print mutex | command result and errors |
-| MonitorTask | period (5 s) | 1 | - | usage resuls per stack, on error|
+| MonitorTask | period (5 s) | 1 | - | usage results per stack, on error|
 
 * Monitor task should be the least important task, so it has priority 1.
 * `configTIMER_TASK_PRIORITY` changed from 1 to 2 in order to let the MonitorTask use the priority 1 by itself.
@@ -106,6 +108,7 @@ reusable_drivers/
 1. Total usable stack size in words
 
 Using `uxTaskGetSystemState()` we get the fields `pxTopOfStack` - the task's last saved stack pointer, and `pxEndOfStack` - the highest valid aligned address of the allocated stack buffer.
+The field comments in `task.h` describe growth-independent names; on Cortex-M `pxEndOfStack` is the highest address.
 
 The total usable stack size = `pxEndOfStack` - `pxStackBase` + 1,
 
@@ -132,13 +135,16 @@ Count all tasks, including Idle, the timer task and the monitor.
 | ---- | ---- | -------- | --------- |
 | CAN TX | 255 | 78 | 177 (69%) |
 | Sensor | 256 | 117 | 139 (54%) |
-| Monitor | 256 | 189 | 67 (26%)|
+| Monitor | 256 | 189 | 67 (26%) - before printing was added, 137 (54%) - with printing |
 | Fast | 256 | 209 | 47 (18%) |
 | Command | 255 | 218 | 37 (15%) |
 | Supervisor | 255 | 220 | 35 (14%) |
 | Timer | 511 | 458 | 53 (10%) |
 | Idle | 512 | 489 | 23 (4%) |
 
+* Some sizes swapped between 255 and 256 because the build moved the arrays by 4 bytes (8-byte rounding).
+
+After that the optimization level was changed to -O2.
 
 * Cost of the scan, and -O0 vs -O2:
 CYCCNT was read just before and after `uxTaskGetSystemState()`:
@@ -168,7 +174,7 @@ Command went up without any commands, probably because -O2 merges small function
 Sensor, Command and Supervisor call `log_printf` mostly when something goes wrong, and those paths hadn't run. Sized from normal-run reports, a task would overflow exactly when it tries to report a problem. For the Supervisor that means losing the very message you need. Command also prints in normal use (`help`, `stats`).
 
 So there is one run with two temporary changes: 
-- no `IWDG_init()`, with a power cycle, so the IWDG never starts. Otherwise the board restards ~1 s after a missed check-in, before the 5 s report can show the new peak.
+- no `IWDG_init()`, with a power cycle, so the IWDG never starts. Otherwise the board restarts ~1 s after a missed check-in, before the 5 s report can show the new peak.
 - CAN TX's check-in commented out, so the Supervisor's error path runs. CAN TX was chosen because its own peak comes from `log_printf`, not from the check-in.
 
 | Task | Trigger |
@@ -191,7 +197,7 @@ After that it ran a few more minutes, because a peak can still grow when an inte
 | Monitor | 131 | 140 |
 | CAN TX | 139 | 139 |
 
-* Peak * 1.25, minimum 64): Monitor 175, CAN TX 174, Sensor 159, Command 154, Supervisor 144, Fast / Timer / Idle 64.
+* Peak * 1.25, minimum 64: Monitor 175, CAN TX 174, Sensor 159, Command 154, Supervisor 144, Fast / Timer / Idle 64.
 
  Peak * 1.25 lands each task at exactly 80%, the WARN limit. The 8-byte rounding can take one more word: Supervisor at 144 may have only 143 usable, and 115/143 = 80.4% -> WARN.
 
@@ -216,22 +222,37 @@ One step higher:
 * `.bss` dropped by exactly the predicted 1472 words * 4 = 5888 bytes (14 040 - 5888 = 8152), 42% of `.bss`.
 * `text` and `data` didn't change.
 * The trigger run was repeated with the new sizes, and the hook was never called.
+* 10.7 ms->0.6 ms: after resizing, there are 5888 fewer free bytes to walk. Additionally, the -O0/-O2 cycle counts were measured the old way, so the same interference caveat applies to them.
 
 * What the scan measurement really measured:
 
-The end timestamp is taken after `uxTaskGetSystemState()` resumes the scheduler. If a more urgent task became ready during the scan, it runs before CYCCNT is read. In old -O2 log, the CAN TX line always came just before the table; in the new log it comes after the first table line. That ~80-character line takes ~7 ms at 115 200 baud.
+The end timestamp is taken after `uxTaskGetSystemState()` resumes the scheduler. If a more urgent task became ready during the scan, it runs before CYCCNT is read. In old -O2 log, the CAN TX line always came just before the table; in the new log it comes after the first table line. That ~80-character line (`CAN TX ok, seq = 94, temp = 2456, press = 25735721, counter = 18, status = 0x00`) takes ~7 ms at 115 200 baud. 
 
 The old scan was very probably 2-4 ms, and the rest was CAN TX printing. So the "scan > Fast period" conclusion was wrong. A time measured in a task also includes every task that interrupts it.
 
+## Fault-test predictions vs results
+
+* Test 1 (full overflow):
+Prediction: The function has already returned when the task switch happened, so the stack pointer is back inside the stack. The 16 lowest bytes check will catch this overflow.
+Results: the hook fired, `xTask` and the name both show the fault task, and the guard is damaged only at its upper end.
+
+* Test 2 (10 bytes written, then return):
+Prediction: The lowest 16 bytes of the stack would contain 0xa5 since the all elements of the `buf` are not initialized except for the elements 0 to 9 that are in the guard. The lowest 16 bytes of the stack would be unchanged.
+The monitor will not print `WARN` for `FAULT_TASK`.
+Results: `buf[0..9]` sit at the lowest addresses, below the stack base, inside the guard. The rest of `buf` is never written, so the 16 bytes the hook checks at the stack base stay `0xA5` and the hook doesn't fire and the hook doesn't fire..
+Only the `.su` file shows the problem: `vTestFaultTask` 16 + `test_fault_func` 600 = 616 bytes, and the stack has only 512.
+`test_fault_func` has exactly 600, because this function calls nothing and doesn't need to save its return address.
+So the high water mark shows what was written, `.su` shows what was reserved.
+
 ## Architecture Decisions
 
-1. The monitor has the lowest priorioty (1), just above Idle.
+1. The monitor has the lowest priority (1), just above Idle.
 
 It is only a diagnostic tool, so it must never delay real work. The other tasks each moved up by one.
 
 2. The Supervisor doesn't check the monitor. 
 
-A late report is not a safery problem, so it shouldn't cause a watchdog reset.
+A late report is not a safety problem, so it shouldn't cause a watchdog reset.
 
 3. The snapshot array is static, not on the monitor's stack.
 
@@ -241,7 +262,7 @@ A late report is not a safery problem, so it shouldn't cause a watchdog reset.
 
 `configRECORD_STACK_HIGH_ADDRESS` gives the real size of every task, including Idle and the timer task. A manual table would go wrong as soon as the sizes would change.
 
-5. The array size is passed to `uxTaskSystemState()`, not the number of tasks. If a task is added later, the function safely returns 0 instead of writing past the array.
+5. The array size is passed to `uxTaskGetSystemState()`, not the number of tasks. If a task is added later, the function safely returns 0 instead of writing past the array.
 
 6. The hook only saves data and stops.
 
@@ -253,11 +274,12 @@ The name can be damaged by the overflow, but the handle still identifies the tas
 
 8. Guard buffer and victim stack are in one struct.
 
+The guard buffer is declared before the victim stack in the struct, at the lower address. Stacks grow down, so an overflow writes below the stack buffer's lowest address.
 C guarantees the order of struct members, so the overflow always lands in memory you control and can inspect.
 
 9. A separate test task, only in the fault build.
 
-The real tasks stay unchanged, and the normal build contains no test code. Its priority of 6 means that no other task is more urgent, so the function can return before a task switch.
+The real tasks stay unchanged, and the normal build contains no test code. Its priority of 6 means that no other task is more urgent (the test task shares the priority 6 with the Supervisor task), so the function can return before a task switch.
 
 10. Each task has its own stack size, based on its measured worst case.
 
@@ -275,6 +297,7 @@ See the FreeRTOS Command Processor README.
 
 See the FreeRTOS Command Processor README.
 
+Before resizing:
 ```text
 CAN TX ok, seq = 94, temp = 2456, press = 25735721, counter = 18, status = 0x00
 MONITOR_TASK | allocated: 256, min free: 125, peak used: 131 (51%)
@@ -289,7 +312,7 @@ CAN TX ok, seq = 99, temp = 2457, press = 25734774, counter = 19, status = 0x00
 CAN TX ok, seq = 104, temp = 2457, press = 25734774, counter = 20, status = 0x00
 ```
 
-# Known Limitations
+## Known Limitations
 
 1. Overflows are detected only after the damage.
 
@@ -309,7 +332,7 @@ The hook stops in a loop, the watchdog resets the board, and the startup code cl
 
 5. The high water mark only covers code that really ran.
 
-The known error paths are triggered, but an untested ones could need more. The margin reduces this risk but does not remove it.
+The known error paths are triggered, but untested ones could need more. The margin reduces this risk but does not remove it.
 
 6. The sizes are only valid for this build.
 
