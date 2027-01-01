@@ -38,6 +38,7 @@
 
 **Afternoon:**
 - Wrote a Linkedin post about the Test 2 in the Monitor Task. The Week 34 is done.
+- Started learning what it is LIN communication protocol.
 
 **Evening:**
 
