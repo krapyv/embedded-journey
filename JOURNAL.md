@@ -29,6 +29,19 @@
 
 ----------------------------------------------
 
+# 2027-01-02
+
+**Morning:**
+- Fully derived the Week 35 project: LIN master and slave on one board.
+
+**Evening:**
+
+**Problems encountered:**
+- (None today) etc
+
+**Root cause at the register level:**
+-
+
 # 2027-01-01
 
 **Morning:**
