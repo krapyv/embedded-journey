@@ -1,0 +1,61 @@
+{
+  "folders": [
+	{
+		"path": "../third_party/FreeRTOS-Kernel"
+	},
+	{
+		"path": "../04-data-structures-algorithms/6-integration-project"
+	},
+	{
+		"path": "../../stm32-led-driver"
+	},
+	{
+		"path": "../../stm32-uart-driver"
+	},
+	{
+		"path": "../my_reusable_drivers"
+	},
+	{
+		"path": "../my_reusable_drivers/osal"
+	},
+	{
+		"path": "../../stm32-bmp280-driver"
+	},
+	{
+		"path": "../../stm32-mcp2515-driver"
+	},
+	{
+		"path": "../../stm32-i2c-driver"
+	},
+	{
+		"path": "3-printf-mutex"
+	},
+	{
+		"path": "4-command-processor"
+	},
+	{
+		"path": "../../stm32-ring-buffer"
+	},
+	{
+		"path": "../my_reusable_drivers/rtos/log"
+	},
+	{
+		"path": "5-watchdog"
+	},
+	{
+		"path": "../my_reusable_drivers/utils"
+	},
+	{
+		"path": "../../stm32-iwdg-driver"
+	},
+	{
+		"path": "../../stm32f411-core"
+	},
+	{
+		"path": "6-task-monitor"
+	}
+],
+  "settings": {
+    "cquery.cacheDirectory": "${workspaceFolder}/.vscode/cquery_cached_index/"
+  }
+}

@@ -33,6 +33,7 @@
 
 **Morning:**
 - Fully derived the Week 35 project: LIN master and slave on one board.
+- Learned where the CAN bit stuffing ends (after 15 CRC bits) and why EOF is out of the bit stuffing rule.
 
 **Evening:**
 
